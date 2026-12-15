@@ -1,0 +1,23 @@
+# Build intermediates and self-test binary
+build/
+
+# Local application settings (generated at runtime)
+settings.xml
+
+# Exported address tables / reports
+*区地址表.csv
+地址检查报告.csv
+
+# Archives (this repository is source based)
+*.zip
+*.rar
+
+# IDE / local files
+.vs/
+*.user
+*.suo
+*.pdb
+*.tmp
+Thumbs.db
+desktop.ini
+.DS_Store
