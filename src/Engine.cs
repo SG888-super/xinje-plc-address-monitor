@@ -19,6 +19,9 @@ public class GlobalVar {
  public string Range{get{ if(string.IsNullOrEmpty(Area))return VarMap??"—";return Start==End?Area+Start:Area+Start+".."+Area+End; }}
  public Access ToAccess(string loc){int w=Bit?1:16;return new Access{Area=Area,Start=Start*w,End=End*w+(w-1),Write=false,Token=Name,Location=loc,Op="全局变量"};}
 }
+public class PouParam { public string Name,Classify,VarType; public PouParam(string name,string classify,string type){Name=name;Classify=classify;VarType=type;} }
+public class PouDef { public string Name,Type,Language; public Dictionary<string,PouParam> Params=new Dictionary<string,PouParam>(StringComparer.OrdinalIgnoreCase); }
+public class UserMember { public string Name,Type; public UserMember(string name,string type){Name=name;Type=type;} }
 // 一个软元件地址区间（字地址按“字”计，位元件按“点”计）。
 public class AddrSpan {
  public int Start,End;
@@ -48,8 +51,13 @@ public class Access {
 public class Result {
  public List<Finding> Findings=new List<Finding>(); public List<Symbol> Symbols=new List<Symbol>(); public List<Access> Accesses=new List<Access>();
  public List<GlobalVar> GlobalVars=new List<GlobalVar>(); public Dictionary<string,GlobalVar> VarByName=new Dictionary<string,GlobalVar>(StringComparer.OrdinalIgnoreCase);
- // 寄存器注释（地址管理）里出现过的地址：用于判断项目实际地址范围，但不算作“已用占用”。
- public List<Access> CommentAddresses=new List<Access>();
+  public Dictionary<string,GlobalVar> AllGlobalVars=new Dictionary<string,GlobalVar>(StringComparer.OrdinalIgnoreCase);
+  public Dictionary<string,PouDef> Pous=new Dictionary<string,PouDef>(StringComparer.OrdinalIgnoreCase);
+  public Dictionary<string,List<UserMember>> UserStructs=new Dictionary<string,List<UserMember>>(StringComparer.OrdinalIgnoreCase);
+  // 寄存器注释（地址管理）里出现过的地址：用于判断项目实际地址范围，但不算作“已用占用”。
+  public List<Access> CommentAddresses=new List<Access>();
+  // 工程“软元件注释”中保存的地址 -> 注释文本（随工程保存实时刷新）。
+  public Dictionary<string,string> AddressComments=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
  // 各软元件区的项目实际最大地址（字地址按“字”计，位元件按“点”计）。由 FinalizeResult 综合计算。
  public Dictionary<string,int> AreaMax=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
  // 各软元件区按本工程型号/地址管理配置确定的容量上限（整段展示用）。由 PlcCapacity 计算。
@@ -63,13 +71,15 @@ public class Result {
  public List<string> Blocks=new List<string>(); public int DecodedBlocks,UnparsedBlocks; public int Lines,Known,Unknown; public bool HasUns; public HashSet<string> UncertainAreas=new HashSet<string>();
  public void Add(string level,string kind,string addr,string loc,string detail){Findings.Add(new Finding(level,kind,addr,loc,detail));}
 }
-public class DRangeRow { public string Block{get;set;} public string Used{get;set;} public string Anon{get;set;} public string Available{get;set;} public string Source{get;set;} public string Pending{get;set;} }
+public class DRangeRow { public string Block{get;set;} public string Used{get;set;} public string Anon{get;set;} public string Available{get;set;} public string Source{get;set;} public string Comment{get;set;} }
+// 地址表逐地址行：地址 / 状态 / 使用情况 / 可编辑的软元件注释。
+public class AddressListRow { public string Address{get;set;} public string Status{get;set;} public string Usage{get;set;} public string Comment{get;set;} }
 // “地址管理”概览中的一行统计。Used/Anon/Free 三类互斥，合计等于 Total。
 public class AddressStat {
  public string Area{get;set;} public string Range{get;set;} public int Total{get;set;}
  public int UsedCount{get;set;} public string HighestUsed{get;set;}
  public int FreeCount{get;set;} public string HighestFree{get;set;}
- public int AnonCount{get;set;} public int PendingCount{get;set;}
+ public int AnonCount{get;set;}
  public string AnonRanges{get;set;} public string Source{get;set;}
 }
 public class QtReader {
@@ -160,6 +170,24 @@ public static class Engine {
   if(t=="DINT"||t=="UDINT"||t=="REAL"||t=="DWORD"||t=="LINT"||t=="ULINT"||t=="LREAL"||t=="QWORD")return 2;
   if(t=="INT"||t=="UINT"||t=="WORD"||t=="BYTE"||t=="BOOL"||t=="BIT")return 1;
   if(t.StartsWith("STRING"))return 1;
+  return 1;
+ }
+ // 基础类型、数组、STRING 和结构体类型占用的字数（位元件按点计）。
+ static bool TypeIsBit(string type){return string.Equals((type??"").Trim(),"BIT",StringComparison.OrdinalIgnoreCase);}
+ static int TypeWords(Result r,string type){return TypeWords(r,type,0);}
+ static int TypeWords(Result r,string type,int depth){
+  if(string.IsNullOrWhiteSpace(type)||depth>8)return 1;
+  string t=Regex.Replace(type.Trim(),@"\s+","");
+  var am=Regex.Match(t,@"^(.+?)\[(\d+)\]$");
+  if(am.Success){int n;if(int.TryParse(am.Groups[2].Value,out n)&&n>0)return TypeWords(r,am.Groups[1].Value,depth+1)*n;}
+  var sm=Regex.Match(t.ToUpperInvariant(),@"^STRING(?:\((\d*)\))?$");
+  if(sm.Success){int len=80;if(sm.Groups[1].Success&&sm.Groups[1].Value!=""){int v;if(int.TryParse(sm.Groups[1].Value,out v))len=v;}return Math.Max(1,(len+1)/2);}
+  string u=t.ToUpperInvariant();
+  if(u=="BIT"||u=="BOOL"||u=="SINT"||u=="USINT"||u=="BYTE"||u=="INT"||u=="UINT"||u=="WORD")return 1;
+  if(u=="DINT"||u=="UDINT"||u=="REAL"||u=="DWORD")return 2;
+  if(u=="LINT"||u=="ULINT"||u=="LREAL"||u=="LWORD"||u=="QWORD")return 4;
+  List<UserMember> members;
+  if(r.UserStructs.TryGetValue(t,out members)){int total=0;foreach(var m in members)total+=TypeWords(r,m.Type,depth+1);return Math.Max(1,total);}
   return 1;
  }
  // 把 VarMap（D9000 / HD1020 / [D720,D799]）解析为区域、起止字地址。返回是否解析成功。
@@ -290,20 +318,108 @@ public static class Engine {
    var doc=new System.Xml.XmlDocument();doc.XmlResolver=null;using(var stream=entry.Open())doc.Load(stream);
    // 结构化注释节点
    foreach(System.Xml.XmlNode n in doc.SelectNodes("//RegComments/RegComment")){
-    string a=n.SelectSingleNode("Address")==null?"":n.SelectSingleNode("Address").InnerText;
+    System.Xml.XmlNode an=n.SelectSingleNode("RegName")??n.SelectSingleNode("Address");
+    string a=an==null?"":an.InnerText;
     if(string.IsNullOrWhiteSpace(a))continue;
-    var acc=Addr(a.Trim(),1,false,false,source+" / 地址管理注释","地址管理");
-    if(acc!=null)r.CommentAddresses.Add(acc);
+    string token=a.Trim();
+    string note=n.SelectSingleNode("Comment")==null?"":n.SelectSingleNode("Comment").InnerText.Trim();
+    var acc=Addr(token,1,false,false,source+" / 地址管理注释","地址管理");
+    if(acc!=null){r.CommentAddresses.Add(acc);r.AddressComments[token.ToUpperInvariant()]=note;}
    }
    // 压缩文本注释：每行 "地址:注释"
    var cnode=doc.SelectSingleNode("//CompressRegComments");
    if(cnode!=null)foreach(var line in cnode.InnerText.Replace("\r","").Split('\n')){
     int colon=line.IndexOf(':');if(colon<=0)continue;
     string token=line.Substring(0,colon).Trim();if(token=="")continue;
+    string note=line.Substring(colon+1).Trim();
     var acc=Addr(token,1,false,false,source+" / 地址管理注释","地址管理");
-    if(acc!=null)r.CommentAddresses.Add(acc);
+    if(acc!=null){r.CommentAddresses.Add(acc);r.AddressComments[token.ToUpperInvariant()]=note;}
    }
   }
+ }
+ // 把工具里编辑的注释写回工程的 regcomment.xmd；先写临时 zip，校验后原子替换原工程。
+ public static bool UpdateRegComments(string projectPath,IDictionary<string,string> changes,out string error){
+  error="";string tmp=null,backup=null;
+  try{
+   if(string.IsNullOrWhiteSpace(projectPath)||!File.Exists(projectPath)){error="工程文件不存在。";return false;}
+   if(!Path.GetExtension(projectPath).Equals(".xdp",StringComparison.OrdinalIgnoreCase)){error="只有 .xdp 工程支持写回软元件注释。";return false;}
+   if(changes==null||changes.Count==0)return true;
+   byte[] original=File.ReadAllBytes(projectPath),regBytes=null;string targetName=null;
+   using(var ms=new MemoryStream(original))using(var zip=new ZipArchive(ms,ZipArchiveMode.Read,false)){
+    var entry=zip.Entries.FirstOrDefault(e=>e.FullName.Replace('\\','/').EndsWith("/regcomment.xmd",StringComparison.OrdinalIgnoreCase));
+    if(entry==null){error="工程中没有 regcomment.xmd。";return false;}
+    targetName=entry.FullName;
+    using(var es=entry.Open())using(var buf=new MemoryStream()){es.CopyTo(buf);regBytes=buf.ToArray();}
+   }
+   byte[] updated=UpdateRegCommentXml(regBytes,changes);
+   tmp=projectPath+".plcguard_tmp_"+Guid.NewGuid().ToString("N");
+   using(var ms=new MemoryStream(original))using(var src=new ZipArchive(ms,ZipArchiveMode.Read,false))
+   using(var fs=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+   using(var dst=new ZipArchive(fs,ZipArchiveMode.Create)){
+    foreach(var e in src.Entries){
+     var ne=dst.CreateEntry(e.FullName,CompressionLevel.Optimal);
+     using(var d=ne.Open()){
+      if(string.Equals(e.FullName,targetName,StringComparison.OrdinalIgnoreCase))d.Write(updated,0,updated.Length);
+      else using(var s=e.Open())s.CopyTo(d);
+     }
+    }
+   }
+   using(var fs=File.OpenRead(tmp))using(var check=new ZipArchive(fs,ZipArchiveMode.Read)){
+    var e=check.Entries.FirstOrDefault(x=>x.FullName.Replace('\\','/').EndsWith("/regcomment.xmd",StringComparison.OrdinalIgnoreCase));
+    if(e==null)throw new InvalidDataException("写入后的工程缺少 regcomment.xmd。");
+    using(var s=e.Open()){var doc=new System.Xml.XmlDocument();doc.XmlResolver=null;doc.Load(s);}
+   }
+   backup=projectPath+".plcguard_bak_"+Guid.NewGuid().ToString("N");
+   File.Replace(tmp,projectPath,backup,true);
+   try{File.Delete(backup);}catch{}
+   backup=null;tmp=null;
+   return true;
+  }catch(UnauthorizedAccessException){
+   error="保存注释失败：没有写入工程文件的权限。请把本程序放到普通文件夹（如 D:\\gethub\\release）运行，不要从低完整性沙盒目录运行；同时确认工程文件不是只读。";
+   return false;
+  }catch(IOException ex){
+   error="保存注释失败："+ex.Message+"\r\n请确认 XDPPro 当前没有正在保存该工程，稍后重试。";
+   return false;
+  }catch(Exception ex){
+   error="保存注释失败："+ex.Message;
+   return false;
+  }finally{
+   try{if(tmp!=null&&File.Exists(tmp))File.Delete(tmp);}catch{}
+   try{if(backup!=null&&File.Exists(backup))File.Delete(backup);}catch{}
+  }
+ }
+ static byte[] UpdateRegCommentXml(byte[] xmlBytes,IDictionary<string,string> changes){
+  var doc=new System.Xml.XmlDocument();doc.XmlResolver=null;using(var ms=new MemoryStream(xmlBytes))doc.Load(ms);
+  var structNodes=new List<System.Xml.XmlNode>();
+  foreach(System.Xml.XmlNode n in doc.SelectNodes("//RegComments/RegComment"))structNodes.Add(n);
+  var cnode=doc.SelectSingleNode("//CompressRegComments");
+  var lines=new List<string>();
+  if(cnode!=null)lines.AddRange((cnode.InnerText??"").Replace("\r","").Split('\n').Where(l=>l.Trim()!=""));
+  foreach(var kv in changes){
+   string token=(kv.Key??"").Trim();if(token=="")continue;
+   string value=kv.Value??"";bool found=false;
+   for(int i=structNodes.Count-1;i>=0;i--){
+    var n=structNodes[i];var nameNode=n.SelectSingleNode("RegName")??n.SelectSingleNode("Address");
+    if(nameNode==null||!string.Equals(nameNode.InnerText.Trim(),token,StringComparison.OrdinalIgnoreCase))continue;
+    found=true;
+    if(value==""){if(n.ParentNode!=null)n.ParentNode.RemoveChild(n);structNodes.RemoveAt(i);}
+    else{
+     var c=n.SelectSingleNode("Comment");if(c==null){c=doc.CreateElement("Comment");n.AppendChild(c);}
+     c.InnerText=value;
+    }
+   }
+   for(int i=lines.Count-1;i>=0;i--){
+    int colon=lines[i].IndexOf(':');if(colon<=0)continue;
+    string lineToken=lines[i].Substring(0,colon).Trim();
+    if(!string.Equals(lineToken,token,StringComparison.OrdinalIgnoreCase))continue;
+    found=true;
+    if(value=="")lines.RemoveAt(i);else lines[i]=lineToken+":"+value;
+   }
+   if(!found&&value!="")lines.Add(token.ToUpperInvariant()+":"+value);
+  }
+  if(cnode!=null)cnode.InnerText=string.Join("\n",lines);
+  else if(lines.Count>0){cnode=doc.CreateElement("CompressRegComments");cnode.InnerText=string.Join("\n",lines);doc.DocumentElement.AppendChild(cnode);}
+  using(var outMs=new MemoryStream()){doc.Save(outMs);return outMs.ToArray();}
  }
  // 读取 XDP 中的全局变量表：变量名/类型/映射地址 -> 地址占用与变量名解析表。
  public static void GlobalVars(Result r,byte[] bytes,string source){
@@ -318,6 +434,7 @@ public static class Engine {
     string note=bi.SelectSingleNode("VarComment")==null?"":bi.SelectSingleNode("VarComment").InnerText;
     if(string.IsNullOrWhiteSpace(name))continue;
     var gv=new GlobalVar{Name=name,VarType=type,VarMap=map,Comment=note,Source=source+" / 全局变量表"};
+    r.AllGlobalVars[name]=gv;
     string area;int st,en;
     if(ParseVarMap(map,out area,out st,out en)){
      gv.Area=area;gv.Start=st;bool bit=new[]{"X","Y","M","HM","S","SM","C","T"}.Contains(area);
@@ -329,7 +446,42 @@ public static class Engine {
    }
   }
  }
+ // 读取工程中的 POU 定义（引脚参数类型）和用户结构体类型，用于解析 FB/POU 引脚上的直接寄存器。
+ public static void PouDefs(Result r,byte[] bytes,string source){
+  using(var ms=new MemoryStream(bytes))using(var zip=new ZipArchive(ms,ZipArchiveMode.Read,false)){
+   foreach(var entry in zip.Entries.Where(e=>e.FullName.Replace('\\','/').EndsWith("/poulist.xmd",StringComparison.OrdinalIgnoreCase))){
+    var doc=new System.Xml.XmlDocument();doc.XmlResolver=null;using(var stream=entry.Open())doc.Load(stream);
+    foreach(System.Xml.XmlNode pi in doc.SelectNodes("//POUInfo")){
+     string name=pi.SelectSingleNode("Name")==null?"":pi.SelectSingleNode("Name").InnerText;
+     if(string.IsNullOrWhiteSpace(name)||r.Pous.ContainsKey(name))continue;
+     var def=new PouDef{Name=name,Type=pi.SelectSingleNode("Type")==null?"":pi.SelectSingleNode("Type").InnerText,Language=pi.SelectSingleNode("Language")==null?"":pi.SelectSingleNode("Language").InnerText};
+     foreach(System.Xml.XmlNode bi in pi.SelectNodes(".//ParamVars/VarDataInfo/BaseInfo")){
+      string pn=bi.SelectSingleNode("VarName")==null?"":bi.SelectSingleNode("VarName").InnerText;
+      string pc=bi.SelectSingleNode("VarClassify")==null?"":bi.SelectSingleNode("VarClassify").InnerText;
+      string pt=bi.SelectSingleNode("VarType")==null?"":bi.SelectSingleNode("VarType").InnerText;
+      if(!string.IsNullOrWhiteSpace(pn))def.Params[pn]=new PouParam(pn,pc,pt);
+     }
+     r.Pous[name]=def;
+    }
+   }
+   foreach(var entry in zip.Entries.Where(e=>e.FullName.Replace('\\','/').EndsWith("/usertypelist.xmd",StringComparison.OrdinalIgnoreCase))){
+    var doc=new System.Xml.XmlDocument();doc.XmlResolver=null;using(var stream=entry.Open())doc.Load(stream);
+    foreach(System.Xml.XmlNode ti in doc.SelectNodes("//UserStructTypeInfo/TypeInfo")){
+     string tn=ti.SelectSingleNode("TypeName")==null?"":ti.SelectSingleNode("TypeName").InnerText;
+     if(string.IsNullOrWhiteSpace(tn)||r.UserStructs.ContainsKey(tn))continue;
+     var members=new List<UserMember>();
+     foreach(System.Xml.XmlNode mi in ti.SelectNodes("Members/MemberInfoStruct")){
+      string mn=mi.SelectSingleNode("MemberName")==null?"":mi.SelectSingleNode("MemberName").InnerText;
+      string mt=mi.SelectSingleNode("MemberType")==null?"":mi.SelectSingleNode("MemberType").InnerText;
+      if(!string.IsNullOrWhiteSpace(mn)&&!string.IsNullOrWhiteSpace(mt))members.Add(new UserMember(mn,mt));
+     }
+     r.UserStructs[tn]=members;
+    }
+   }
+  }
+ }
  public static void Xdp(Result r,byte[] bytes,string source){
+  PouDefs(r,bytes,source);
   using(var ms=new MemoryStream(bytes))using(var zip=new ZipArchive(ms,ZipArchiveMode.Read,false)){
    var entries=zip.Entries.Where(e=>e.FullName.Replace('\\','/').EndsWith("/ladmodules.xmd",StringComparison.OrdinalIgnoreCase)).ToList();
    if(entries.Count==0)throw new InvalidDataException("XDP 工程中未找到梯形图数据。");
@@ -373,8 +525,43 @@ public static class Engine {
   bool found=false;foreach(var token in tokens){var m=Regex.Match(token,@"^(?:K[1-8])?(HD|D|M)\d",RegexOptions.IgnoreCase);if(m.Success){r.UncertainAreas.Add(m.Groups[1].Value.ToUpperInvariant());found=true;}}
   if(!found){foreach(var a in new[]{"D","HD","CD","TD","M","HM","C","T"})r.UncertainAreas.Add(a);}
  }
- static bool Constant(string token,out int n){n=0;try{if(token.StartsWith("K")){return int.TryParse(token.Substring(1),out n);}if(token.StartsWith("H")){n=Convert.ToInt32(token.Substring(1),16);return true;}}catch{}return false;}
- public static void Instructions(Result r,string text,string source){
+  static bool Constant(string token,out int n){n=0;try{if(token.StartsWith("K")){return int.TryParse(token.Substring(1),out n);}if(token.StartsWith("H")){n=Convert.ToInt32(token.Substring(1),16);return true;}}catch{}return false;}
+  static bool CommCount(Result r,string op,string token,int min,int max,string loc,string line,out int n){
+   n=0;
+   if(Constant(token,out n)&&n>=min&&n<=max)return true;
+   r.Unknown++;Uncertain(r,new[]{token});
+   r.Add("未覆盖","通讯长度",op,loc,line+"；通讯数量不是有效常数（"+min+"~"+max+"），无法确定完整占用范围。");
+   return false;
+  }
+  // FB/POU 调用：按 POU 定义中的引脚类型计算直接填写寄存器的占用范围。
+  static bool TryPouCall(Result r,string line,string loc){
+   var call=Regex.Match(line,@"^\s*(?<name>[^\s(]+)\s*\((?<args>.*)\)\s*;?\s*$");
+   if(!call.Success)return false;
+   string name=call.Groups["name"].Value.Trim();
+   PouDef def=null;
+   if(!r.Pous.TryGetValue(name,out def)){
+    GlobalVar gv;
+    if(r.AllGlobalVars.TryGetValue(name,out gv))r.Pous.TryGetValue(gv.VarType,out def);
+   }
+   if(def==null)return false;
+   r.Known++;
+   string args=call.Groups["args"].Value;
+   foreach(Match m in Regex.Matches(args,@"(?<n>[A-Za-z_][A-Za-z0-9_]*)\s*(?<d>:=|=>)\s*(?<a>[^|,]*)")){
+    string pn=m.Groups["n"].Value.Trim();
+    string dir=m.Groups["d"].Value;
+    string actual=m.Groups["a"].Value.Trim();
+    if(actual=="")continue;
+    PouParam p;bool has=def.Params.TryGetValue(pn,out p);
+    int words=has?Math.Max(1,TypeWords(r,p.VarType)):1;
+    bool bit=has&&TypeIsBit(p.VarType);
+    bool write=dir=="=>";
+    if(has&&(p.Classify.IndexOf("OUTPUT",StringComparison.OrdinalIgnoreCase)>=0||p.Classify.IndexOf("IN_OUT",StringComparison.OrdinalIgnoreCase)>=0))write=true;
+    if(actual.StartsWith("'")||string.Equals(actual,"TRUE",StringComparison.OrdinalIgnoreCase)||string.Equals(actual,"FALSE",StringComparison.OrdinalIgnoreCase))continue;
+    AddAccess(r,actual,words,bit,write,loc,name+" 引脚 "+pn);
+   }
+   return true;
+  }
+  public static void Instructions(Result r,string text,string source){
   if(text.IndexOf('\0')>=0)throw new InvalidDataException("不是可读指令文本，请在 UniSYS 指令列表视图复制或导出。");
   bool wrapped=text.StartsWith("SignalProgram");bool inside=!wrapped;int network=0;
   string[] lines=text.Replace("\r","").Split('\n');
@@ -383,6 +570,7 @@ public static class Engine {
    if(line.StartsWith("//")){network++;continue;}int comment=line.IndexOf("//");if(comment>=0)line=line.Substring(0,comment).Trim();if(line==""||line.StartsWith(";"))continue;
    line=Regex.Replace(line,@"^\d+\s+","");var t=Regex.Split(line.ToUpperInvariant(),@"[\s,]+");string op=t[0],baseOp=op.EndsWith("P")?op.Substring(0,op.Length-1):op;
    string loc=source+" / 行"+(i+1)+" / 网络"+network;r.Lines++;
+   if(TryPouCall(r,line,loc))continue;
    Action<int,int,bool,bool> add=(index,width,bit,write)=>{if(index<t.Length)AddAccess(r,t[index],width,bit,write,loc,op);};
    if(new[]{"CALL","CJ","JMP","LBL"}.Contains(op)){r.Known++;continue;}
    if(readonlyOps.Contains(op)||Regex.IsMatch(op,@"^D?(LD|AND|OR)(D)?(=|<>|>=|<=|>|<)$")){
@@ -404,7 +592,7 @@ public static class Engine {
     int n1,n2;bool bitShift=baseOp.StartsWith("SFT");
     if(Constant(t[3],out n1)&&Constant(t[4],out n2)&&n2>=1&&n1>=n2&&n1<=(bitShift?1024:512)){
      r.Known++;add(1,n2,bitShift,false);add(2,n1,bitShift,false);add(2,n1,bitShift,true);
-    }else{r.Unknown++;Uncertain(r,t.Skip(1));for(int j=1;j<t.Length;j++)add(j,1,bitShift,false);r.Add("未覆盖","动态移位范围",op,loc,line+"；长度不确定，相关区域未占用地址转为待核实。");}continue;
+    }else{r.Unknown++;Uncertain(r,t.Skip(1));for(int j=1;j<t.Length;j++)add(j,1,bitShift,false);r.Add("未覆盖","动态移位范围",op,loc,line+"；长度不确定，相关空闲地址不能作为可用地址。");}continue;
    }
    if(new[]{"ROL","ROR","RCL","RCR","DROL","DROR","DRCL","DRCR"}.Contains(baseOp)&&t.Length==3){r.Known++;int w=baseOp.StartsWith("D")?2:1;add(1,w,false,false);add(1,w,false,true);add(2,w,false,false);continue;}
    if(new[]{"SFWR","SFRD"}.Contains(baseOp)&&t.Length==4){
@@ -417,6 +605,66 @@ public static class Engine {
    if(new[]{"DRVA","DDRVA","DRVI","DDRVI","PLSV","DPLSV"}.Contains(baseOp)){
     bool speed=baseOp.EndsWith("PLSV");int nargs=speed?3:4;
     if(t.Length==nargs+1){r.Known++;int w=baseOp.StartsWith("DD")||baseOp=="DPLSV"?2:1;add(1,w,false,false);if(!speed)add(2,w,false,false);add(nargs-1,1,true,true);add(nargs,1,true,true);continue;}
+   }
+   // ---- 通讯指令（Modbus / 自由格式 / 串口参数 / 以太网） ----
+   if(new[]{"COLR","INPR"}.Contains(baseOp)&&t.Length==6){
+    int n;bool ok=CommCount(r,op,t[3],1,2000,loc,line,out n);
+    if(ok)r.Known++;
+    add(1,1,false,false);add(2,1,false,false);add(3,1,false,false);add(5,1,false,false);
+    add(4,ok?n:1,true,true);continue;
+   }
+   if(baseOp=="COLW"&&t.Length==5){
+    r.Known++;add(1,1,false,false);add(2,1,false,false);add(3,1,true,false);add(4,1,false,false);continue;
+   }
+   if(baseOp=="MCLW"&&t.Length==6){
+    int n;bool ok=CommCount(r,op,t[3],1,1976,loc,line,out n);
+    if(ok)r.Known++;
+    add(1,1,false,false);add(2,1,false,false);add(3,1,false,false);add(5,1,false,false);
+    add(4,ok?n:1,true,false);continue;
+   }
+   if(new[]{"REGR","INRR"}.Contains(baseOp)&&t.Length==6){
+    int n;bool ok=CommCount(r,op,t[3],1,125,loc,line,out n);
+    if(ok)r.Known++;
+    add(1,1,false,false);add(2,1,false,false);add(3,1,false,false);add(5,1,false,false);
+    add(4,ok?n:1,false,true);continue;
+   }
+   if(baseOp=="REGW"&&t.Length==5){
+    r.Known++;add(1,1,false,false);add(2,1,false,false);add(3,1,false,false);add(4,1,false,false);continue;
+   }
+   if(baseOp=="MRGW"&&t.Length==6){
+    int n;bool ok=CommCount(r,op,t[3],1,123,loc,line,out n);
+    if(ok)r.Known++;
+    add(1,1,false,false);add(2,1,false,false);add(3,1,false,false);add(5,1,false,false);
+    add(4,ok?n:1,false,false);continue;
+   }
+   if(new[]{"SEND","RCV"}.Contains(baseOp)&&t.Length==4){
+    int n;bool ok=CommCount(r,op,t[2],1,1000,loc,line,out n);
+    if(ok){r.Known++;if(n>1)r.Add("复核","通讯缓冲",t[1],loc,"按8位缓冲（1字节/寄存器）预留 "+n+" 个字；若串口设为16位缓冲，实际占用约 "+((n+1)/2)+" 个字，请按实际缓冲方式复核。");}
+    add(1,ok?n:1,false,baseOp=="RCV");add(2,1,false,false);add(3,1,false,false);continue;
+   }
+   if(baseOp=="RCVST"&&t.Length==2){r.Known++;add(1,1,false,false);continue;}
+   if(new[]{"CFGCR","CFGCW"}.Contains(baseOp)&&t.Length==4){
+    int n;bool ok=CommCount(r,op,t[2],1,32,loc,line,out n);
+    if(ok)r.Known++;
+    add(1,ok?n:1,false,baseOp=="CFGCR");add(2,1,false,false);add(3,1,false,false);continue;
+   }
+   if(baseOp=="S_OPEN"&&t.Length==6){
+    r.Known++;add(1,1,false,false);add(2,1,false,false);add(3,1,false,false);
+    add(4,9,false,false);add(5,10,true,true);continue;
+   }
+   if(baseOp=="S_CLOSE"&&t.Length==2){r.Known++;add(1,1,false,false);continue;}
+   if(new[]{"S_SEND","S_RCV"}.Contains(baseOp)&&t.Length==4){
+    int n;bool ok=CommCount(r,op,t[3],1,1000,loc,line,out n);
+    if(ok){r.Known++;if(n>1)r.Add("复核","通讯缓冲",t[2],loc,"按8位缓冲（1字节/寄存器）预留 "+n+" 个字；若套接字配置为16位缓冲，实际占用约 "+((n+1)/2)+" 个字，请按实际缓冲方式复核。");}
+    add(1,1,false,false);add(2,ok?n:1,false,baseOp=="S_RCV");add(3,1,false,false);continue;
+   }
+   if(op=="M_TCP"&&t.Length==7){
+    int fn=0,n=0;bool okFn=Constant(t[2],out fn)&&new[]{1,2,3,4,5,6,15,16}.Contains(fn);
+    bool okN=false;
+    if(okFn){int max=fn==1||fn==2?2000:fn==3||fn==4?125:fn==5||fn==6?1:fn==15?1976:123;okN=Constant(t[4],out n)&&n>=1&&n<=max;}
+    if(okFn&&okN){r.Known++;bool bits=fn==1||fn==2||fn==5||fn==15;add(5,n,bits,fn<=4);}
+    else{r.Unknown++;Uncertain(r,new[]{t[4],t[5]});r.Add("未覆盖","通讯长度",op,loc,line+"；功能码或数量不能确定。");add(5,1,false,false);}
+    add(1,1,false,false);add(2,1,false,false);add(3,1,false,false);add(4,1,false,false);add(6,1,false,false);continue;
    }
    if(baseOp=="ADPRW"&&t.Length==6){
     add(1,2,false,false);add(2,1,false,false);add(3,1,false,false);add(4,1,false,false);
@@ -443,9 +691,7 @@ public static class Engine {
  public static void FinalizeResult(Result r){
   // 全局变量表映射的地址本身即视为占用，纳入各地址表的“已用地址”。
   foreach(var g in r.GlobalVars.Where(g=>!string.IsNullOrEmpty(g.Area)))r.Accesses.Add(g.ToAccess("全局变量表 / "+g.Name));
-  // 地址管理里已注释的地址代表本项目已规划占用的寄存器，同样计入“已用”，来源标注为“地址管理注释”，
-  // 便于与程序指令的实际读写区分。
-  foreach(var c in r.CommentAddresses)r.Accesses.Add(new Access{Area=c.Area,Start=c.Start,End=c.End,Write=false,Token=c.Token,Location=c.Location,Op="地址管理注释"});
+  // 地址管理注释只是说明文字，不代表程序使用该地址；已用状态只由指令读写、全局变量映射等程序引用决定。
   foreach(var s in r.Symbols){var a=Addr(s.Address,1,false,false,s.Source,"符号");if(a!=null)r.Accesses.Add(a);}
   foreach(var g in r.Symbols.Where(s=>!string.IsNullOrWhiteSpace(s.Name)).GroupBy(s=>s.Name,StringComparer.OrdinalIgnoreCase))if(g.Select(s=>s.Address.ToUpperInvariant()).Distinct().Count()>1)r.Add("高","同名不同地址",g.Key,string.Join("; ",g.Select(s=>s.Source)),string.Join(" / ",g.Select(s=>s.Address).Distinct()));
   foreach(var g in r.Symbols.Where(s=>Addr(s.Address,1,false,false,"","")!=null).GroupBy(s=>{var a=Addr(s.Address,1,false,false,"","");return a.Area+":"+a.Start+":"+a.End;})){
@@ -490,7 +736,7 @@ public static class Engine {
  static bool[] UsedMask(Result r,string area,int max){
   var mask=new bool[max+1]; int unit=UnitWidth(area);
   // A symbol is a name, not proof that the program references an address.
-  foreach(var a in r.Accesses.Where(a=>a.Area==area&&a.Op!="符号")){
+  foreach(var a in r.Accesses.Where(a=>a.Area==area&&a.Op!="符号"&&a.Op!="地址管理注释")){
    int s=Math.Max(0,a.Start/unit),e=Math.Min(max,a.End/unit);
    for(int n=s;n<=e;n++)mask[n]=true;
   }
@@ -509,15 +755,68 @@ public static class Engine {
   var list=spans.OrderBy(s=>s.Start).ThenBy(s=>s.End).ToList();
   return list.Count==0?"—":string.Join(", ",list.Select(s=>s.Start==s.End?area+s.Start:area+s.Start+"–"+area+s.End));
  }
+ static string BitSpans(bool[] mask){
+  var parts=new List<string>();int i=0;
+  while(i<mask.Length){
+   if(!mask[i]){i++;continue;}
+   int first=i;while(i+1<mask.Length&&mask[i+1])i++;
+   parts.Add(first==i?"."+first:"."+first+"–."+i);i++;
+  }
+  return string.Join(",",parts);
+ }
+ // 把一条软元件注释和实际使用情况合并成简短说明：
+ // 多字变量显示“占用 D500–D503，64 位”，单字显示“已用 x/16 位：位段”。
+ static string CommentLabel(Result r,string token,string note){
+  string label=(token+" "+(note??"")).Trim();
+  var a=Addr(token,1,false,false,"","");
+  if(a==null)return label;
+  string area=a.Area.Split('.')[0];
+  if(UnitWidth(area)!=16||token.IndexOf('.')>=0||a.Start%16!=0)return label;
+  int word=a.Start/16;
+  GlobalVar gv=r.GlobalVars.FirstOrDefault(g=>g.Area==area&&!g.Bit&&g.Start==word&&g.End>word);
+  if(gv!=null)return label+"（占用 "+area+gv.Start+"–"+area+gv.End+"，"+(gv.End-gv.Start+1)*16+" 位）";
+  Access best=null;
+  foreach(var ac in r.Accesses){
+   if(ac.Area!=area||ac.Op=="地址管理注释"||ac.Op=="符号")continue;
+   if(ac.End<word*16||ac.Start>word*16+15)continue;
+   if(best==null||(ac.End-ac.Start)>(best.End-best.Start))best=ac;
+  }
+  if(best!=null&&best.End-best.Start+1>16){
+   return label+"（占用 "+area+(best.Start/16)+"–"+area+(best.End/16)+"，"+(best.End-best.Start+1)+" 位）";
+  }
+  bool[] mask=new bool[16];
+  foreach(var ac in r.Accesses){
+   if(ac.Area!=area||ac.Op=="地址管理注释"||ac.Op=="符号")continue;
+   int s=Math.Max(ac.Start,word*16),e=Math.Min(ac.End,word*16+15);
+   for(int b=s;b<=e;b++)mask[b-word*16]=true;
+  }
+  int used=0;foreach(bool bit in mask)if(bit)used++;
+  if(used==16)return label+"（已用 16/16 位）";
+  if(used>0)return label+"（已用 "+used+"/16 位："+BitSpans(mask)+"）";
+  return label;
+ }
+ static string BlockComments(Result r,string area,int first,int last){
+  if(r.AddressComments.Count==0)return "—";
+  var items=new List<KeyValuePair<int,string>>();int unit=UnitWidth(area);
+  foreach(var kv in r.AddressComments){
+   if(string.IsNullOrWhiteSpace(kv.Value))continue;
+   var a=Addr(kv.Key,1,false,false,"","");if(a==null)continue;
+   if(!string.Equals(a.Area.Split('.')[0],area,StringComparison.OrdinalIgnoreCase))continue;
+   int idx=a.Start/unit;if(idx<first||idx>last)continue;
+   items.Add(new KeyValuePair<int,string>(idx,CommentLabel(r,kv.Key,kv.Value)));
+  }
+  if(items.Count==0)return "—";
+  return string.Join("；",items.OrderBy(x=>x.Key).ThenBy(x=>x.Value).Select(x=>x.Value));
+ }
+ public static string CommentSummary(Result r,string area,int first,int last){return BlockComments(r,area,first,last);}
  public static List<DRangeRow> BuildAddressTable(Result r,string area,int max,int block){
   if(block<1||max<0)throw new ArgumentException("地址表范围无效");
   max=EffectiveMax(r,area,max,block);
   var usedMask=UsedMask(r,area,max); var anonMask=AnonMask(r,area,max);
   var used=new SortedDictionary<int,List<string>>();int unit=UnitWidth(area);
-  foreach(var a in r.Accesses.Where(a=>a.Area==area&&a.Op!="符号"))for(int n=Math.Max(0,a.Start/unit);n<=Math.Min(max,a.End/unit);n++){
+  foreach(var a in r.Accesses.Where(a=>a.Area==area&&a.Op!="符号"&&a.Op!="地址管理注释"))for(int n=Math.Max(0,a.Start/unit);n<=Math.Min(max,a.End/unit);n++){
    if(!used.ContainsKey(n))used[n]=new List<string>();string src=a.Op+" "+a.Token+" → "+a.Range+" @ "+a.Location;if(!used[n].Contains(src))used[n].Add(src);
   }
-  bool uncertain=IsUncertain(r,area);
   var rows=new List<DRangeRow>();
   for(int first=0;first<=max;first+=block){
    int last=Math.Min(max,first+block-1);
@@ -527,24 +826,64 @@ public static class Engine {
     if(anonMask[n])anon.Add(n);
     if(!usedMask[n]&&!anonMask[n])free.Add(n);
    }
-   rows.Add(new DRangeRow{Block=area+first+"–"+area+last,Used=Spans(busy,area),Anon=Spans(anon,area),Available=Spans(free,area)+(uncertain&&free.Count>0?"（待核实）":""),Source=string.Join("; ",busy.SelectMany(n=>used[n]).Distinct()),Pending=uncertain?Spans(free,area):"—"});
+   rows.Add(new DRangeRow{Block=area+first+"–"+area+last,Used=Spans(busy,area),Anon=Spans(anon,area),Available=Spans(free,area),Source=string.Join("; ",busy.SelectMany(n=>used[n]).Distinct()),Comment=BlockComments(r,area,first,last)});
   }
   return rows;
  }
- // 地址管理概览：总容量、已用、可用（未使用且非匿名）、匿名、待核实。
+ static int PopCount(int v){int n=0;while(v!=0){v&=v-1;n++;}return n;}
+ // 逐地址生成表格行（Excel 样式的地址、状态、使用情况、注释），注释为纯文本、可直接编辑。
+ public static List<AddressListRow> BuildAddressList(Result r,string area,int max=0){
+  int limit=EffectiveMax(r,area,max,1);
+  var used=UsedMask(r,area,limit);var anon=AnonMask(r,area,limit);
+  int unit=UnitWidth(area);bool word=unit==16;
+  ushort[] bits=word?new ushort[limit+1]:null;
+  int[] spanStart=word?new int[limit+1]:null,spanEnd=word?new int[limit+1]:null,spanBits=word?new int[limit+1]:null;
+  if(word)for(int n=0;n<=limit;n++){spanStart[n]=spanEnd[n]=-1;}
+  var commentByIndex=new Dictionary<int,string>();
+  foreach(var kv in r.AddressComments){
+   if(string.IsNullOrWhiteSpace(kv.Value)||kv.Key.IndexOf('.')>=0)continue;
+   var a=Addr(kv.Key,1,false,false,"","");if(a==null)continue;
+   if(!string.Equals(a.Area.Split('.')[0],area,StringComparison.OrdinalIgnoreCase))continue;
+   int idx=a.Start/unit;if(idx<0||idx>limit)continue;
+   string prev;if(commentByIndex.TryGetValue(idx,out prev)&&!string.IsNullOrEmpty(prev))commentByIndex[idx]=prev+"；"+kv.Value;else commentByIndex[idx]=kv.Value;
+  }
+  if(word)foreach(var a in r.Accesses){
+   if(a.Area!=area||a.Op=="符号"||a.Op=="地址管理注释")continue;
+   int ws=Math.Max(0,a.Start/16),we=Math.Min(limit,a.End/16),total=a.End-a.Start+1;
+   if(we>ws)for(int w=ws;w<=we;w++)if(total>spanBits[w]){spanStart[w]=ws;spanEnd[w]=we;spanBits[w]=total;}
+   int bs=Math.Max(0,a.Start),be=Math.Min(limit*16+15,a.End);
+   for(int b=bs;b<=be;b++)bits[b/16]|=(ushort)(1<<(b%16));
+  }
+  var rows=new List<AddressListRow>(limit+1);
+  for(int n=0;n<=limit;n++){
+   string status=used[n]?"已用":anon[n]?"匿名":"可用",usage="",comment;
+   if(used[n]&&word){
+    if(spanBits[n]>0)usage="占用 "+area+spanStart[n]+"–"+area+spanEnd[n]+"，"+spanBits[n]+" 位";
+    else{
+     int count=PopCount(bits[n]);
+     if(count==16)usage="已用 16/16 位";
+     else if(count>0){bool[] mask=new bool[16];for(int i=0;i<16;i++)mask[i]=(bits[n]&(1<<i))!=0;usage="已用 "+count+"/16 位："+BitSpans(mask);}
+    }
+   }
+   commentByIndex.TryGetValue(n,out comment);if(comment==null)comment="";
+   rows.Add(new AddressListRow{Address=area+n,Status=status,Usage=usage,Comment=comment});
+  }
+  return rows;
+ }
+ // 地址管理概览：总容量、已用、可用（未使用且非匿名）、匿名。
  // 已用/匿名/可用三类互斥；匿名地址列会完整显示配置的匿名区间。
  public static AddressStat BuildStat(Result r,string area){
   int max=EffectiveMax(r,area,0,10);
-  var used=UsedMask(r,area,max); var anon=AnonMask(r,area,max); bool uncertain=IsUncertain(r,area);
-  int usedCount=0,anonCount=0,freeCount=0,pendingCount=0,highest=-1,highestFree=-1;
+  var used=UsedMask(r,area,max); var anon=AnonMask(r,area,max);
+  int usedCount=0,anonCount=0,freeCount=0,highest=-1,highestFree=-1;
   for(int n=0;n<=max;n++){
    if(used[n]){usedCount++;if(n>highest)highest=n;}
    else if(anon[n])anonCount++;
-   else {freeCount++;if(n>highestFree)highestFree=n;if(uncertain)pendingCount++;}
+   else {freeCount++;if(n>highestFree)highestFree=n;}
   }
   List<AddrSpan> spans; if(!r.Anonymous.TryGetValue(area,out spans))spans=new List<AddrSpan>();
   var visible=spans.Where(s=>s.Start<=max).Select(s=>new AddrSpan(Math.Max(0,s.Start),Math.Min(max,s.End))).Where(s=>s.Start<=s.End).ToList();
-  return new AddressStat{Area=area,Range=area+"0–"+area+max,Total=max+1,UsedCount=usedCount,HighestUsed=highest>=0?area+highest:"—",FreeCount=freeCount,HighestFree=highestFree>=0?area+highestFree:"—",AnonCount=anonCount,PendingCount=pendingCount,AnonRanges=SpanList(visible,area),Source=r.AnonSource};
+  return new AddressStat{Area=area,Range=area+"0–"+area+max,Total=max+1,UsedCount=usedCount,HighestUsed=highest>=0?area+highest:"—",FreeCount=freeCount,HighestFree=highestFree>=0?area+highestFree:"—",AnonCount=anonCount,AnonRanges=SpanList(visible,area),Source=r.AnonSource};
  }
  public static List<AddressStat> BuildStats(Result r){
   return new[]{"D","HD","CD","TD","C","T","M","HM"}.Select(area=>BuildStat(r,area)).ToList();

@@ -7,144 +7,418 @@ using System.Windows.Forms;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using System.Xml.Serialization;
+using System.Diagnostics;
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 
 namespace PLCGuard {
 public class Settings { public string Project=""; public string Allowed=""; }
 public class GlobalVarRow { public string Name{get;set;} public string VarType{get;set;} public string VarMap{get;set;} public string Range{get;set;} public string Comment{get;set;} public string Source{get;set;} }
-public class RoundedButton : Button {
- public RoundedButton(){FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;BackColor=Color.FromArgb(35,104,160);ForeColor=Color.White;Cursor=Cursors.Hand;Padding=new Padding(12,2,12,2);}
- protected override void OnResize(EventArgs e){base.OnResize(e);using(var p=new System.Drawing.Drawing2D.GraphicsPath()){int r=10; p.AddArc(0,0,r,r,180,90);p.AddArc(Width-r,0,r,r,270,90);p.AddArc(Width-r,Height-r,r,r,0,90);p.AddArc(0,Height-r,r,r,90,90);p.CloseFigure();Region=new Region(p);}}
- protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);BackColor=Color.FromArgb(23,126,190);}
- protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);BackColor=Color.FromArgb(35,104,160);}
-}
-public class RoundedPanel : Panel {
- public Color Fill=Color.White; public int Radius=14;
- protected override void OnPaintBackground(PaintEventArgs e){using(var p=new System.Drawing.Drawing2D.GraphicsPath()){int r=Radius;p.AddArc(0,0,r,r,180,90);p.AddArc(Width-r,0,r,r,270,90);p.AddArc(Width-r,Height-r,r,r,0,90);p.AddArc(0,Height-r,r,r,90,90);p.CloseFigure();using(var b=new SolidBrush(Fill))e.Graphics.FillPath(b,p);}}
-}
-public class FastGrid : DataGridView {
- public FastGrid(){SetStyle(ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint,true);}
-}
 public class MainForm:Form {
+ [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd,int attr,ref int value,int size);
  Settings cfg=new Settings(); string configPath; Result result=new Result();bool busy=false,valid=false; string signature="";
- TextBox project=new TextBox(),filter=new TextBox();Label status=new Label(),coverage=new Label(); CheckBox watch=new CheckBox(),top=new CheckBox();
- DataGridView findings=Grid(),symbols=Grid(),stats=Grid(),dmap=Grid(),hdmap=Grid(),cdmap=Grid(),tdmap=Grid(),cmap=Grid(),tmap=Grid(),mmap=Grid(),hmmap=Grid(),gvars=Grid();TabControl tabs=new TabControl();Timer timer=new Timer();
+  TextBox project=new TextBox(),filter=new TextBox();Label status=new Label(),coverage=new Label(); ToggleSwitch watch=new ToggleSwitch(),top=new ToggleSwitch();
+  DataGridView findings=Grid(),symbols=Grid(),stats=Grid(),dmap=Grid(),hdmap=Grid(),cdmap=Grid(),tdmap=Grid(),cmap=Grid(),tmap=Grid(),mmap=Grid(),hmmap=Grid(),gvars=Grid();Timer timer=new Timer();
+  Panel pageHost=new Panel();List<Panel> pages=new List<Panel>();Panel currentPage;
  Label addrInfo=new Label();
- Dictionary<DataGridView,List<DRangeRow>> addressRows=new Dictionary<DataGridView,List<DRangeRow>>();
- Dictionary<DataGridView,ComboBox> addressFilters=new Dictionary<DataGridView,ComboBox>();
+ Dictionary<DataGridView,List<AddressListRow>> addressRows=new Dictionary<DataGridView,List<AddressListRow>>();
+ Dictionary<DataGridView,List<AddressListRow>> addressView=new Dictionary<DataGridView,List<AddressListRow>>();
+  Dictionary<DataGridView,DarkDropdown> addressFilters=new Dictionary<DataGridView,DarkDropdown>();
  Dictionary<string,Label> addressSummaries=new Dictionary<string,Label>(StringComparer.OrdinalIgnoreCase);
- static DataGridView Grid(){var g=new FastGrid{Dock=DockStyle.Fill,ReadOnly=true,AllowUserToAddRows=false,AllowUserToDeleteRows=false,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,RowHeadersVisible=false,SelectionMode=DataGridViewSelectionMode.FullRowSelect,BackgroundColor=Color.White,BorderStyle=BorderStyle.None,GridColor=Color.FromArgb(232,237,243),EnableHeadersVisualStyles=false};g.ColumnHeadersDefaultCellStyle.BackColor=Color.FromArgb(238,244,249);g.ColumnHeadersDefaultCellStyle.ForeColor=Color.FromArgb(35,58,78);g.ColumnHeadersDefaultCellStyle.Font=new Font("Microsoft YaHei UI",9,FontStyle.Bold);g.AlternatingRowsDefaultCellStyle.BackColor=Color.FromArgb(249,251,253);g.DefaultCellStyle.SelectionBackColor=Color.FromArgb(211,232,247);g.DefaultCellStyle.SelectionForeColor=Color.FromArgb(20,45,70);return g;}
- static Button Button(string text,Action action){var b=new RoundedButton{Text=text,AutoSize=true,Height=34,Margin=new Padding(5)};b.Click+=(s,e)=>{try{action();}catch(Exception ex){MessageBox.Show(ex.Message,"PLC 地址助手",MessageBoxButtons.OK,MessageBoxIcon.Warning);}};return b;}
- static Label Label(string text){return new Label{Text=text,AutoSize=true,Margin=new Padding(7,9,3,0)};}
- TabPage Page(string name,Control content){var p=new TabPage(name){Padding=new Padding(8)};p.Controls.Add(content);tabs.TabPages.Add(p);return p;}
+  Dictionary<Panel,NavButton> navMap=new Dictionary<Panel,NavButton>();
+  List<string> copiedComments=null; string copiedClipboardText="";
+  readonly object xdpBatchLock=new object();
+ static DataGridView Grid(){
+  var g=new FastGrid{Dock=DockStyle.Fill,ReadOnly=true,AllowUserToAddRows=false,AllowUserToDeleteRows=false,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,RowHeadersVisible=false,SelectionMode=DataGridViewSelectionMode.FullRowSelect,BackgroundColor=Theme.Card,BorderStyle=BorderStyle.None,GridColor=Theme.BorderSoft,EnableHeadersVisualStyles=false,AllowUserToResizeRows=false,ScrollBars=ScrollBars.Vertical};
+  g.ColumnHeadersDefaultCellStyle.BackColor=Color.FromArgb(16,27,47);
+  g.ColumnHeadersDefaultCellStyle.ForeColor=Color.FromArgb(170,188,220);
+  g.ColumnHeadersDefaultCellStyle.SelectionBackColor=Color.FromArgb(16,27,47);
+  g.ColumnHeadersDefaultCellStyle.SelectionForeColor=Color.FromArgb(170,188,220);
+  g.ColumnHeadersDefaultCellStyle.Font=new Font("Microsoft YaHei UI",9,FontStyle.Bold);
+  g.ColumnHeadersDefaultCellStyle.Padding=new Padding(8,0,8,0);
+  g.ColumnHeadersDefaultCellStyle.WrapMode=DataGridViewTriState.False;
+  g.ColumnHeadersBorderStyle=DataGridViewHeaderBorderStyle.None;
+  g.ColumnHeadersHeight=38;g.ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
+  g.AlternatingRowsDefaultCellStyle.BackColor=Color.FromArgb(11,18,34);
+  g.AlternatingRowsDefaultCellStyle.ForeColor=Theme.Text;
+  g.RowTemplate.Height=36;
+  g.DefaultCellStyle.BackColor=Theme.Card;
+  g.DefaultCellStyle.ForeColor=Theme.Text;
+  g.DefaultCellStyle.Font=new Font("Microsoft YaHei UI",9.25f);
+  g.DefaultCellStyle.Padding=new Padding(8,0,8,0);
+  g.DefaultCellStyle.SelectionBackColor=Color.FromArgb(24,53,89);
+  g.DefaultCellStyle.SelectionForeColor=Color.White;
+  g.CellBorderStyle=DataGridViewCellBorderStyle.SingleHorizontal;
+  g.ShowCellToolTips=true;
+  return g;
+ }
+ static Button Button(string text,Action action,bool primary=false){
+  var b=new RoundedButton{Text=text,Primary=primary,Height=36,Margin=new Padding(6,3,6,3)};
+  b.Width=TextRenderer.MeasureText(text,b.Font).Width+34;
+  b.Click+=(s,e)=>{try{action();}catch(Exception ex){MessageBox.Show(ex.Message,"PLC 地址助手",MessageBoxButtons.OK,MessageBoxIcon.Warning);}};
+  return b;
+ }
+ static Label Label(string text){return new Label{Text=text,AutoSize=true,ForeColor=Theme.Muted,BackColor=Color.Transparent,Margin=new Padding(7,11,3,0)};}
+ Panel Page(string name,Control content){
+  var p=new Panel{Padding=new Padding(18,8,18,16),BackColor=Theme.Bg,Dock=DockStyle.Fill,Text=name};
+  var heading=new Label{Text=name,Dock=DockStyle.Top,Height=38,ForeColor=Theme.Text,Font=new Font("Microsoft YaHei UI",14f,FontStyle.Bold),TextAlign=ContentAlignment.MiddleLeft,BackColor=Theme.Bg,Padding=new Padding(2,0,0,0)};
+  p.Controls.Add(content);p.Controls.Add(heading);
+  p.Visible=false;pages.Add(p);pageHost.Controls.Add(p);return p;
+ }
  public MainForm(){
-  Text="信捷实时监控助手 v5 · XD5 / XDP";Width=1360;Height=860;MinimumSize=new Size(1040,660);Font=new Font("Microsoft YaHei UI",9);StartPosition=FormStartPosition.CenterScreen;BackColor=Color.FromArgb(245,247,251);
+  Text="信捷实时监控助手 v5.10 · XD5 / XDP";Width=1380;Height=880;MinimumSize=new Size(1180,720);Font=new Font("Microsoft YaHei UI",9);StartPosition=FormStartPosition.CenterScreen;BackColor=Theme.Bg;DoubleBuffered=true;
+  SetStyle(ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint,true);
   configPath=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"settings.xml");
   try{Icon=new Icon(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"app.ico"));}catch{}
   try{if(File.Exists(configPath))using(var s=File.OpenRead(configPath))cfg=(Settings)new XmlSerializer(typeof(Settings)).Deserialize(s);}catch(Exception ex){MessageBox.Show("设置读取失败，将使用空配置："+ex.Message);}
-  var header=new Panel{Dock=DockStyle.Top,Height=134,Padding=new Padding(12)};
-  var title=new Label{Text="信捷实时监控助手",Font=new Font(Font.FontFamily,20,FontStyle.Bold),Location=new Point(16,8),AutoSize=true};header.Controls.Add(title);
-  coverage.Text="直接读取已保存的 XDP 工程，按 PLC 型号容量整段展示已用、未使用与匿名地址范围。";coverage.SetBounds(18,48,1280,24);coverage.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;coverage.AutoEllipsis=true;header.Controls.Add(coverage);
-  var actions=new FlowLayoutPanel{Location=new Point(12,78),Height=45,Width=1310,Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right};
-  project.Width=680;project.ReadOnly=true;project.BorderStyle=BorderStyle.FixedSingle;project.BackColor=Color.White;project.Margin=new Padding(5,10,5,5);actions.Controls.Add(project);actions.Controls.Add(Button("选择 .xdp",ChooseProject));actions.Controls.Add(Button("立即复查",()=>Scan()));
-  watch.Text="保存后自动复查";watch.Checked=true;watch.AutoSize=true;watch.Margin=new Padding(8,12,0,0);actions.Controls.Add(watch);
-  top.Text="窗口置顶";top.AutoSize=true;top.Margin=new Padding(8,12,0,0);top.CheckedChanged+=(s,e)=>TopMost=top.Checked;actions.Controls.Add(top);header.Controls.Add(actions);
-  tabs.Dock=DockStyle.Fill;Controls.Add(tabs);Controls.Add(header);
-  status.Dock=DockStyle.Bottom;status.Height=44;status.Padding=new Padding(12,8,8,4);status.BackColor=Color.FromArgb(229,236,244);Controls.Add(status);
-  var findingPanel=new RoundedPanel{Dock=DockStyle.Fill,Padding=new Padding(8),Fill=Color.White};var ft=new FlowLayoutPanel{Dock=DockStyle.Top,Height=48};ft.Controls.Add(Label("筛选"));filter.Width=330;filter.Margin=new Padding(4,9,8,0);filter.TextChanged+=(s,e)=>ShowFindings();ft.Controls.Add(filter);ft.Controls.Add(Button("导出检查报告",()=>SaveReport()));ft.Controls.Add(Button("刷新",()=>Scan()));ft.Controls.Add(Label("双击结果查看完整位置与说明"));findingPanel.Controls.Add(findings);findingPanel.Controls.Add(ft);Page("检查结果",findingPanel);
+  var header=BuildHeader();
+  pageHost.Dock=DockStyle.Fill;pageHost.BackColor=Theme.Bg;
+  var statusHost=BuildStatusHost();
+  var mainArea=new Panel{Dock=DockStyle.Fill,BackColor=Theme.Bg};
+  mainArea.Controls.Add(pageHost);mainArea.Controls.Add(header);mainArea.Controls.Add(statusHost);
+  var findingPanel=new RoundedPanel{Dock=DockStyle.Fill,Padding=new Padding(16,12,16,14),Fill=Theme.Card,BorderColor=Theme.Border,Radius=18};
+  var ft=new FlowLayoutPanel{Dock=DockStyle.Top,Height=46,BackColor=Theme.Card};
+  ft.Controls.Add(Label("筛选"));ft.Controls.Add(InputHost(filter,330,36));
+  filter.TextChanged+=(s,e)=>ShowFindings();
+  ft.Controls.Add(Button("导出检查报告",()=>SaveReport()));
+  ft.Controls.Add(Button("刷新",()=>Scan()));
+  ft.Controls.Add(Label("双击结果查看完整位置与说明"));
+  findingPanel.Controls.Add(findings);findingPanel.Controls.Add(ft);Page("检查结果",findingPanel);
   findings.CellDoubleClick+=(s,e)=>{if(e.RowIndex>=0){var f=findings.Rows[e.RowIndex].DataBoundItem as Finding;if(f!=null)MessageBox.Show(f.Address+"\r\n\r\n"+f.Location+"\r\n\r\n"+f.Detail,f.Kind);}};
-  Page("工程符号",symbols);GlobalVarPage();
+  var symbolPanel=new RoundedPanel{Dock=DockStyle.Fill,Padding=new Padding(16,12,16,14),Fill=Theme.Card,BorderColor=Theme.Border,Radius=18};
+  symbolPanel.Controls.Add(symbols);Page("工程符号",symbolPanel);GlobalVarPage();
   AddressStatsPage();
-  var dPage=AddressPage("D区地址表",dmap,"D");AddressPage("HD保持区地址表",hdmap,"HD");AddressPage("CD计数器值表",cdmap,"CD");AddressPage("TD定时器值表",tdmap,"TD");AddressPage("C计数器点表",cmap,"C");AddressPage("T定时器点表",tmap,"T");AddressPage("M点地址表",mmap,"M");AddressPage("HM保持点表",hmmap,"HM");tabs.SelectedTab=dPage;
+  var dPage=AddressPage("D区地址表",dmap,"D");AddressPage("HD保持区地址表",hdmap,"HD");AddressPage("CD计数器值表",cdmap,"CD");AddressPage("TD定时器值表",tdmap,"TD");AddressPage("C计数器点表",cmap,"C");AddressPage("T定时器点表",tmap,"T");AddressPage("M点地址表",mmap,"M");AddressPage("HM保持点表",hmmap,"HM");
+  var sidebar=BuildSidebar();
+  Controls.Add(mainArea);Controls.Add(sidebar);
+  ShowPage(dPage);
   project.Text=cfg.Project;timer.Interval=2000;timer.Tick+=(s,e)=>{if(watch.Checked&&!busy){string sig=Signature();if(sig!=signature)Scan();}};timer.Start();Shown+=(s,e)=>Scan();
  }
- TabPage AddressPage(string title,DataGridView grid,string area){
-  var panel=new Panel{Dock=DockStyle.Fill,Padding=new Padding(8),BackColor=Color.White};
-  var hint=new Label{Dock=DockStyle.Top,Height=54,ForeColor=Color.FromArgb(80,80,80),Text="地址范围按 PLC 型号容量整段展开（D/HD/CD/TD 按字，M/HM/C/T 按点），每10个地址一组；指令读写、全局变量映射与地址管理注释均计入已用。\r\n可用＝未被引用、未被映射，且不在匿名地址范围内的地址；匿名地址是地址管理中由程序自动管理或保留的区间，不能当作空闲地址。带“待核实”的可用地址受未知指令影响。"};
-  var mode=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=115,Margin=new Padding(5,9,5,0)};mode.Items.AddRange(new object[]{"全部","仅已用","仅未使用","仅匿名","待核实"});mode.SelectedIndex=0;
-  var bar=new FlowLayoutPanel{Dock=DockStyle.Top,Height=44};bar.Controls.Add(Label("显示"));bar.Controls.Add(mode);
-  bar.Controls.Add(Label("定位地址"));var target=new TextBox{Width=110,Margin=new Padding(5,9,5,0)};bar.Controls.Add(target);
+ protected override void OnHandleCreated(EventArgs e){
+  base.OnHandleCreated(e);
+  try{int dark=1;DwmSetWindowAttribute(Handle,20,ref dark,4);DwmSetWindowAttribute(Handle,19,ref dark,4);}catch{}
+ }
+ HeroPanel BuildHeader(){
+  var header=new HeroPanel{Dock=DockStyle.Top,Height=156};
+  var mark=new LogoMark{Location=new Point(24,20),Size=new Size(44,44)};
+  var over=new Label{Text="XINJE · LIVE ADDRESS MONITOR",AutoSize=true,ForeColor=Color.FromArgb(90,116,153),BackColor=Color.Transparent,Font=new Font("Segoe UI",7.5f,FontStyle.Bold),Location=new Point(82,8)};
+  var title=new GradientLabel{Text="信捷实时监控助手",Font=new Font("Microsoft YaHei UI",21.5f,FontStyle.Bold),Location=new Point(80,20),Size=new Size(540,46),From=Color.FromArgb(231,242,255),To=Theme.Cyan};
+  coverage.Text="直接读取已保存的 XDP 工程，按 PLC 型号容量整段展示已用、未使用与匿名地址范围。";
+  coverage.AutoEllipsis=true;coverage.BackColor=Color.Transparent;coverage.ForeColor=Theme.Muted;coverage.Font=new Font("Microsoft YaHei UI",9.2f);
+  coverage.Location=new Point(84,64);coverage.Size=new Size(840,22);
+  var actions=new FlowLayoutPanel{Location=new Point(24,98),Height=42,Width=980,BackColor=Color.Transparent,WrapContents=false};
+  project.ReadOnly=true;project.BorderStyle=BorderStyle.None;project.BackColor=Theme.Input;project.ForeColor=Theme.Text;project.Font=new Font("Microsoft YaHei UI",9.2f);
+  var pathHost=InputHost(project,420,36);pathHost.Margin=new Padding(0,3,6,3);actions.Controls.Add(pathHost);
+  actions.Controls.Add(Button("选择 .xdp",ChooseProject,true));
+  actions.Controls.Add(Button("立即复查",()=>Scan()));
+  watch=new ToggleSwitch{Text="保存后自动复查",Checked=true,Width=160,Height=30,Margin=new Padding(10,4,0,4),Font=new Font("Microsoft YaHei UI",9f)};
+  actions.Controls.Add(watch);
+  top=new ToggleSwitch{Text="窗口置顶",Width=112,Height=30,Margin=new Padding(8,4,0,4),Font=new Font("Microsoft YaHei UI",9f)};
+  top.CheckedChanged+=(s,e)=>TopMost=top.Checked;actions.Controls.Add(top);
+  var live=new Label{Text="●  本地只读分析",AutoSize=true,BackColor=Color.Transparent,ForeColor=Theme.Green,Font=new Font("Microsoft YaHei UI",8.6f,FontStyle.Bold)};
+  header.Controls.Add(mark);header.Controls.Add(over);header.Controls.Add(title);header.Controls.Add(coverage);header.Controls.Add(actions);header.Controls.Add(live);
+  header.Resize+=(s,e)=>{
+   coverage.Width=Math.Max(220,header.ClientSize.Width-110);
+   actions.Width=Math.Max(360,header.ClientSize.Width-48);
+   live.Location=new Point(Math.Max(720,header.ClientSize.Width-live.Width-28),24);
+  };
+  return header;
+ }
+ Panel BuildStatusHost(){
+  var host=new Panel{Dock=DockStyle.Bottom,Height=54,Padding=new Padding(20,7,20,8),BackColor=Theme.Bg};
+  var card=new RoundedPanel{Dock=DockStyle.Fill,Padding=new Padding(16,0,16,0),Fill=Theme.Card,BorderColor=Theme.Border,Radius=13};
+  var dot=new Label{Text="●",Dock=DockStyle.Left,Width=22,TextAlign=ContentAlignment.MiddleCenter,ForeColor=Theme.Green,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",9f)};
+  status.Dock=DockStyle.Fill;status.TextAlign=ContentAlignment.MiddleLeft;status.BackColor=Color.Transparent;status.ForeColor=Theme.Muted;status.Font=new Font("Microsoft YaHei UI",9.2f);status.AutoEllipsis=true;status.Text="正在读取…";
+  card.Controls.Add(status);card.Controls.Add(dot);
+  host.Controls.Add(card);return host;
+ }
+ SidebarPanel BuildSidebar(){
+  var sb=new SidebarPanel{Dock=DockStyle.Left,Width=224};
+  var brand=new Panel{Dock=DockStyle.Top,Height=92,BackColor=Color.Transparent};
+  brand.Controls.Add(new LogoMark{Location=new Point(20,20),Size=new Size(42,42)});
+  brand.Controls.Add(new Label{Text="信捷监控",AutoSize=true,ForeColor=Theme.Text,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",15f,FontStyle.Bold),Location=new Point(76,15)});
+  brand.Controls.Add(new Label{Text="XINJE MONITOR",AutoSize=true,ForeColor=Theme.Dim,BackColor=Color.Transparent,Font=new Font("Segoe UI",7.5f,FontStyle.Bold),Location=new Point(78,45)});
+  var nav=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=false,BackColor=Color.Transparent,Padding=new Padding(14,2,10,4)};
+  var bottom=new Panel{Dock=DockStyle.Bottom,Height=52,BackColor=Color.Transparent};
+  bottom.Controls.Add(new Label{Text="●",AutoSize=true,ForeColor=Theme.Green,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8f),Location=new Point(20,17)});
+  bottom.Controls.Add(new Label{Text="v5.10  ·  本地只读分析",AutoSize=true,ForeColor=Theme.Dim,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8.4f),Location=new Point(38,15)});
+  sb.Controls.Add(nav);sb.Controls.Add(brand);sb.Controls.Add(bottom);
+  for(int i=0;i<pages.Count;i++){
+   var tp=pages[i];
+   if(i==0)nav.Controls.Add(NavGroup("工作空间"));
+   if(i==4)nav.Controls.Add(NavGroup("地址区"));
+   var nb=new NavButton{Text=tp.Text,Badge=NavBadge(tp.Text),Width=190,Height=36,Margin=new Padding(0,3,0,3)};
+   nb.Click+=(s,e)=>{ShowPage(tp);};
+   nav.Controls.Add(nb);navMap[tp]=nb;
+  }
+  return sb;
+ }
+ static Label NavGroup(string text){
+  return new Label{Text=text,AutoSize=false,Width=188,Height=25,ForeColor=Theme.Dim,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8.4f,FontStyle.Bold),TextAlign=ContentAlignment.BottomLeft,Margin=new Padding(8,10,0,2)};
+ }
+ static string NavBadge(string name){
+  if(name.StartsWith("D区"))return "D";
+  if(name.StartsWith("HD"))return "HD";
+  if(name.StartsWith("CD"))return "CD";
+  if(name.StartsWith("TD"))return "TD";
+  if(name.StartsWith("C计"))return "C";
+  if(name.StartsWith("T定"))return "T";
+  if(name.StartsWith("M点"))return "M";
+  if(name.StartsWith("HM"))return "HM";
+  if(name=="检查结果")return "检";
+  if(name=="工程符号")return "符";
+  if(name=="全局变量表")return "变";
+  if(name=="地址管理")return "址";
+  return "·";
+ }
+ void ShowPage(Panel p){
+  if(p==null)return;
+  for(int i=0;i<pages.Count;i++)pages[i].Visible=(pages[i]==p);
+  currentPage=p;p.BringToFront();UpdateNavSelection();
+ }
+ void UpdateNavSelection(){foreach(var kv in navMap)kv.Value.Selected=(currentPage==kv.Key);}
+ RoundedPanel InputHost(TextBox tb,int width,int height){
+  var host=new RoundedPanel{Width=width,Height=height,Fill=Theme.Input,BorderColor=Theme.Border,Radius=10,Margin=new Padding(5,3,5,3)};
+  tb.BorderStyle=BorderStyle.None;tb.BackColor=Theme.Input;tb.ForeColor=Theme.Text;tb.Font=new Font("Microsoft YaHei UI",9.2f);
+  int th=tb.PreferredHeight;tb.Location=new Point(11,Math.Max(0,(height-th)/2));tb.Width=Math.Max(20,width-22);tb.Anchor=AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Top;
+  host.Controls.Add(tb);
+  host.Resize+=(s,e)=>{tb.Width=Math.Max(20,host.Width-22);};
+  return host;
+ }
+ Panel AddressPage(string title,DataGridView grid,string area){
+  var panel=new RoundedPanel{Dock=DockStyle.Fill,Padding=new Padding(16,10,16,14),Fill=Theme.Card,BorderColor=Theme.Border,Radius=18};
+  var hint=new Label{Dock=DockStyle.Top,Height=50,ForeColor=Theme.Muted,BackColor=Theme.Card,Font=new Font("Microsoft YaHei UI",9f),Text="按 PLC 型号容量逐地址展示（D/HD/CD/TD 按字，M/HM/C/T 按点）；已用只按程序指令读写和全局变量映射判断，地址注释不计入已用。\r\n“地址注释”可直接编辑；拖动或按住 Shift 多选 → Ctrl+C 复制所选地址注释，选中起始行 → Ctrl+V 向下粘贴并写回工程。"};
+  var mode=new DarkDropdown{Width=130,Height=36,Margin=new Padding(5,3,5,3)};mode.SetItems("全部","仅已用","仅未使用","仅匿名");
+  var bar=new FlowLayoutPanel{Dock=DockStyle.Top,Height=44,BackColor=Theme.Card};
+  bar.Controls.Add(Label("显示"));bar.Controls.Add(mode);
+  bar.Controls.Add(Label("定位地址"));var target=new TextBox();bar.Controls.Add(InputHost(target,122,36));
   Action jump=()=>{int n;string v=target.Text.Trim().ToUpperInvariant();if(v.StartsWith(area))v=v.Substring(area.Length);int lim=Engine.EffectiveMax(result,area,0,10);if(!int.TryParse(v,out n)||n<0||n>lim)throw new Exception("请输入有效的 "+area+" 地址（当前范围 0~"+lim+"）。");JumpAddress(grid,n);};
-  bar.Controls.Add(Button("定位",jump));target.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;try{jump();}catch(Exception ex){MessageBox.Show(ex.Message);}}};
+  bar.Controls.Add(Button("定位",jump,true));target.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;try{jump();}catch(Exception ex){MessageBox.Show(ex.Message);}}};
   bar.Controls.Add(Button("导出当前表",()=>ExportAddressTable(grid,area)));
-  var summary=new Label{Dock=DockStyle.Top,Height=28,ForeColor=Color.FromArgb(25,72,102),AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft,Text="正在读取地址统计…"};
-  addressRows[grid]=new List<DRangeRow>();addressFilters[grid]=mode;addressSummaries[area]=summary;
+  var summary=new Label{Dock=DockStyle.Top,Height=28,ForeColor=Theme.Cyan,BackColor=Theme.Card,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleLeft,Font=new Font("Microsoft YaHei UI",9.1f,FontStyle.Bold),Text="正在读取地址统计…"};
+  addressRows[grid]=new List<AddressListRow>();addressFilters[grid]=mode;addressSummaries[area]=summary;
+  grid.ReadOnly=false;grid.SelectionMode=DataGridViewSelectionMode.CellSelect;grid.EditMode=DataGridViewEditMode.EditOnKeystrokeOrF2;
+  grid.MultiSelect=true;
+  var fastGrid=grid as FastGrid;
+  if(fastGrid!=null){fastGrid.CopyCommentsRequested=()=>CopyAddressComments(grid);fastGrid.PasteCommentsRequested=()=>PasteAddressComments(grid);}
+  grid.VirtualMode=true;grid.Columns.Clear();
+  grid.Columns.Add(new DataGridViewTextBoxColumn{Name="Address",HeaderText="地址",FillWeight=70,ReadOnly=true});
+  grid.Columns.Add(new DataGridViewTextBoxColumn{Name="Status",HeaderText="状态",FillWeight=55,ReadOnly=true});
+  grid.Columns.Add(new DataGridViewTextBoxColumn{Name="Usage",HeaderText="使用情况（只读）",FillWeight=180,ReadOnly=true});
+  grid.Columns.Add(new DataGridViewTextBoxColumn{Name="Comment",HeaderText="地址注释（可直接编辑）",FillWeight=260,ReadOnly=false});
+  grid.Columns[0].DefaultCellStyle.ForeColor=Color.FromArgb(191,219,254);grid.Columns[0].DefaultCellStyle.Font=new Font("Microsoft YaHei UI",9.25f,FontStyle.Bold);
+  grid.Columns[1].DefaultCellStyle.Font=new Font("Microsoft YaHei UI",9.25f,FontStyle.Bold);grid.Columns[1].DefaultCellStyle.Alignment=DataGridViewContentAlignment.MiddleCenter;
+  grid.Columns[2].DefaultCellStyle.ForeColor=Theme.Muted;
+  grid.CellValueNeeded+=(s,e)=>{
+   List<AddressListRow> view;if(!addressView.TryGetValue(grid,out view)||e.RowIndex<0||e.RowIndex>=view.Count)return;
+   var row=view[e.RowIndex];switch(e.ColumnIndex){case 0:e.Value=row.Address;break;case 1:e.Value=row.Status;break;case 2:e.Value=row.Usage;break;case 3:e.Value=row.Comment;break;}
+  };
+  grid.CellValuePushed+=(s,e)=>{
+   if(e.ColumnIndex!=3)return;List<AddressListRow> view;if(!addressView.TryGetValue(grid,out view)||e.RowIndex<0||e.RowIndex>=view.Count)return;
+   var row=view[e.RowIndex];string value=(Convert.ToString(e.Value)??"").Trim();if(value==(row.Comment??""))return;
+   if(SaveComment(cfg.Project,row.Address,value))row.Comment=value;grid.InvalidateCell(e.ColumnIndex,e.RowIndex);
+  };
+  grid.CellFormatting+=(s,e)=>{
+   if(e.RowIndex<0)return;List<AddressListRow> view;if(!addressView.TryGetValue(grid,out view)||e.RowIndex>=view.Count)return;
+   var row=view[e.RowIndex];if(row.Status=="匿名")e.CellStyle.BackColor=Color.FromArgb(18,20,38);
+   if(e.ColumnIndex==1){if(row.Status=="已用")e.CellStyle.ForeColor=Color.FromArgb(103,232,249);else if(row.Status=="匿名")e.CellStyle.ForeColor=Color.FromArgb(167,139,250);else e.CellStyle.ForeColor=Color.FromArgb(134,239,172);}
+  };
   mode.SelectedIndexChanged+=(s,e)=>{if(addressRows.ContainsKey(grid))ApplyAddressFilter(grid);};
   panel.Controls.Add(grid);panel.Controls.Add(bar);panel.Controls.Add(summary);panel.Controls.Add(hint);var page=Page(title,panel);
-  grid.CellDoubleClick+=(s,e)=>{if(e.RowIndex<0)return;var row=grid.Rows[e.RowIndex].DataBoundItem as DRangeRow;if(row==null)return;
-   using(var dialog=new Form{Text=row.Block+" 占用依据",Width=900,Height=620,StartPosition=FormStartPosition.CenterParent}){
-    string detail="已用："+row.Used+"\r\n匿名地址："+row.Anon+"\r\n可用："+row.Available+"\r\n待核实："+row.Pending+"\r\n\r\n占用依据：\r\n"+(string.IsNullOrWhiteSpace(row.Source)?"—":row.Source.Replace("; ","\r\n"));
-    dialog.Controls.Add(new TextBox{Dock=DockStyle.Fill,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Both,Font=Font,Text=detail});dialog.ShowDialog(this);
-   }
-  };
   return page;
  }
- void BindMap(DataGridView grid,List<DRangeRow> rows){addressRows[grid]=rows;ApplyAddressFilter(grid);}
+ void BindMap(DataGridView grid,List<AddressListRow> rows){addressRows[grid]=rows;ApplyAddressFilter(grid);}
  void ApplyAddressFilter(DataGridView grid){
-  List<DRangeRow> rows;if(!addressRows.TryGetValue(grid,out rows))return;
-  string mode="全部";ComboBox combo;if(addressFilters.TryGetValue(grid,out combo)&&combo.SelectedItem!=null)mode=combo.SelectedItem.ToString();
-  IEnumerable<DRangeRow> view=rows;
-  if(mode=="仅已用")view=rows.Where(r=>r.Used!="—");
-  else if(mode=="仅未使用")view=rows.Where(r=>r.Available!="—");
-  else if(mode=="仅匿名")view=rows.Where(r=>r.Anon!="—");
-  else if(mode=="待核实")view=rows.Where(r=>r.Pending!="—");
-  grid.DataSource=view.ToList();
-  Translate(grid,new[]{"地址区间","已用地址","匿名地址","可用地址","占用指令与范围（双击展开）","待核实地址"});
-  if(grid.Columns.Count==6){grid.Columns[0].FillWeight=45;grid.Columns[1].FillWeight=70;grid.Columns[2].FillWeight=70;grid.Columns[3].FillWeight=70;grid.Columns[4].FillWeight=150;grid.Columns[5].FillWeight=60;}
-  foreach(DataGridViewRow row in grid.Rows){var r=row.DataBoundItem as DRangeRow;if(r==null)continue;if(r.Anon!="—")row.DefaultCellStyle.BackColor=Color.FromArgb(242,242,247);if(r.Used!="—")row.DefaultCellStyle.ForeColor=Color.FromArgb(25,50,75);else if(r.Anon!="—")row.DefaultCellStyle.ForeColor=Color.FromArgb(95,95,105);}
+  List<AddressListRow> rows;if(!addressRows.TryGetValue(grid,out rows))return;
+  string mode="全部";DarkDropdown combo;if(addressFilters.TryGetValue(grid,out combo)&&combo.SelectedItem!=null)mode=combo.SelectedItem.ToString();
+  IEnumerable<AddressListRow> view=rows;
+  if(mode=="仅已用")view=rows.Where(r=>r.Status=="已用");
+  else if(mode=="仅未使用")view=rows.Where(r=>r.Status=="可用");
+  else if(mode=="仅匿名")view=rows.Where(r=>r.Status=="匿名");
+  var list=view.ToList();addressView[grid]=list;grid.Rows.Clear();grid.RowCount=list.Count;grid.Invalidate();var fg=grid as FastGrid;if(fg!=null)fg.UpdateScrollbar();
+  if(grid.Columns.Count==4){grid.Columns[0].FillWeight=70;grid.Columns[1].FillWeight=55;grid.Columns[2].FillWeight=180;grid.Columns[3].FillWeight=260;}
+  grid.ReadOnly=false;foreach(DataGridViewColumn col in grid.Columns)col.ReadOnly=col.Name!="Comment";
  }
  void JumpAddress(DataGridView grid,int n){
-  List<DRangeRow> rows;if(!addressRows.TryGetValue(grid,out rows))return;int index=n/10;if(index<0||index>=rows.Count)return;
-  DataGridViewRow visible=FindVisibleRow(grid,rows[index]);
-  if(visible==null){ComboBox combo;if(addressFilters.TryGetValue(grid,out combo)){combo.SelectedItem="全部";visible=FindVisibleRow(grid,rows[index]);}}
-  if(visible==null)return;grid.ClearSelection();visible.Selected=true;grid.FirstDisplayedScrollingRowIndex=visible.Index;grid.CurrentCell=visible.Cells[0];
+  List<AddressListRow> rows;if(!addressRows.TryGetValue(grid,out rows))return;int index=n;if(index<0||index>=rows.Count)return;
+  List<AddressListRow> view;if(!addressView.TryGetValue(grid,out view))return;
+  int vi=view.IndexOf(rows[index]);
+  if(vi<0){DarkDropdown combo;if(addressFilters.TryGetValue(grid,out combo))combo.SelectedItem="全部";if(!addressView.TryGetValue(grid,out view))return;vi=view.IndexOf(rows[index]);}
+  if(vi<0||vi>=grid.RowCount)return;
+  grid.ClearSelection();grid.CurrentCell=grid.Rows[vi].Cells[0];grid.Rows[vi].Selected=true;grid.FirstDisplayedScrollingRowIndex=vi;
  }
- static DataGridViewRow FindVisibleRow(DataGridView grid,DRangeRow target){
-  foreach(DataGridViewRow row in grid.Rows)if(object.ReferenceEquals(row.DataBoundItem,target))return row;return null;
+ bool CopyAddressComments(DataGridView grid){
+  List<AddressListRow> view;if(!addressView.TryGetValue(grid,out view))return false;
+  var indexes=new SortedSet<int>();bool commentColumnSelected=false;
+  foreach(DataGridViewCell cell in grid.SelectedCells){
+   if(cell.RowIndex>=0&&cell.RowIndex<view.Count)indexes.Add(cell.RowIndex);
+   if(cell.ColumnIndex==3)commentColumnSelected=true;
+  }
+  if(grid.CurrentCell!=null&&grid.CurrentCell.RowIndex>=0&&grid.CurrentCell.RowIndex<view.Count){
+   if(indexes.Count==0)indexes.Add(grid.CurrentCell.RowIndex);
+   if(grid.CurrentCell.ColumnIndex==3)commentColumnSelected=true;
+  }
+  if(indexes.Count==0)return false;
+  if(indexes.Count==1&&!commentColumnSelected)return false;
+  var values=new List<string>();foreach(int ri in indexes)values.Add(view[ri].Comment??"");
+  string text=string.Join("\r\n",values);
+  try{Clipboard.SetText(text);}catch(Exception ex){MessageBox.Show(this,"复制到剪贴板失败："+ex.Message,"复制注释失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);return true;}
+  copiedComments=values;copiedClipboardText=text;
+  status.Text="已复制 "+values.Count+" 条地址注释；选中目标起始行后按 Ctrl+V 向下粘贴";
+  return true;
+ }
+ bool PasteAddressComments(DataGridView grid){
+  List<AddressListRow> view;if(!addressView.TryGetValue(grid,out view)||grid.CurrentCell==null)return false;
+  int start=grid.CurrentCell.RowIndex;if(start<0||start>=view.Count)return false;
+  string clip;try{clip=Clipboard.GetText();}catch(Exception ex){status.Text="读取剪贴板失败："+ex.Message;return true;}
+  bool internalMatch=copiedComments!=null&&copiedComments.Count>0&&string.Equals(clip,copiedClipboardText,StringComparison.Ordinal);
+  if(!internalMatch&&grid.CurrentCell.ColumnIndex!=3)return false;
+  List<string> values=null;
+  if(internalMatch)values=new List<string>(copiedComments);
+  else if(!string.IsNullOrEmpty(clip)){
+   string normalized=clip.Replace("\r\n","\n").Replace('\r','\n');if(normalized.EndsWith("\n"))normalized=normalized.Substring(0,normalized.Length-1);
+   values=normalized.Split('\n').Select(x=>x.TrimEnd('\t')).ToList();
+  }
+  if(values==null||values.Count==0)return false;
+  int count=Math.Min(values.Count,view.Count-start);if(count<=0)return false;
+  var changes=new Dictionary<string,string>();var targets=new List<KeyValuePair<AddressListRow,string>>();
+  for(int i=0;i<count;i++){
+   var row=view[start+i];string v=(values[i]??"").Trim();if((row.Comment??"")==v)continue;
+   changes[row.Address]=v;targets.Add(new KeyValuePair<AddressListRow,string>(row,v));
+  }
+  if(changes.Count==0){status.Text="目标位置已有相同的地址注释，无需粘贴。";return true;}
+  string err;if(!Engine.UpdateRegComments(cfg.Project,changes,out err)){MessageBox.Show(this,err,"粘贴注释失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);return true;}
+  foreach(var kv in targets){var row=kv.Key;string v=kv.Value;if(v=="")result.AddressComments.Remove(row.Address);else result.AddressComments[row.Address]=v;row.Comment=v;}
+  grid.Invalidate();
+  string baseStatus="已粘贴 "+changes.Count+" 条地址注释并写回工程";
+  if(count<values.Count)baseStatus+="（表格末尾不足，已忽略 "+(values.Count-count)+" 条）";
+  StartXdpProBatchSync(cfg.Project,changes,baseStatus);
+  return true;
+ }
+ void StartXdpProBatchSync(string project,IDictionary<string,string> changes,string baseStatus){
+  if(changes==null||changes.Count==0){status.Text=baseStatus;return;}
+  try{
+   string helper=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"XdpCommentSync.exe");
+   if(!File.Exists(helper)){status.Text=baseStatus+"（未找到 XdpCommentSync.exe，XDPPro 未同步）";return;}
+   bool running=false;try{running=Process.GetProcessesByName("XDPPro").Length>0;}catch{}
+   if(!running){status.Text=baseStatus+"（XDPPro 未运行，未实时同步）";return;}
+   string tmp=Path.Combine(Path.GetTempPath(),"xdpcomment_batch_"+Guid.NewGuid().ToString("N")+".txt");
+   var lines=new List<string>();foreach(var kv in changes)lines.Add(kv.Key+"\t"+Convert.ToBase64String(Encoding.UTF8.GetBytes(kv.Value??"")));
+   File.WriteAllLines(tmp,lines,new UTF8Encoding(false));
+   int n=changes.Count;status.Text=baseStatus+"；正在同步 XDPPro…";
+   var t=new System.Threading.Thread(()=>{
+    string res;lock(xdpBatchLock){res=RunXdpProBatch(helper,project,tmp,n);}
+    try{File.Delete(tmp);}catch{}
+    try{if(IsHandleCreated)BeginInvoke(new Action(()=>{if(!IsDisposed)status.Text=baseStatus+"；"+res;}));}catch{}
+   });t.IsBackground=true;t.Start();
+  }catch(Exception ex){status.Text=baseStatus+"；XDPPro 同步启动失败："+ex.Message;}
+ }
+ string RunXdpProBatch(string helper,string project,string batchFile,int count){
+  try{
+   string args="--project "+QuoteArg(project)+" --batch-file "+QuoteArg(batchFile);
+   var psi=new ProcessStartInfo(helper,args){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
+   using(var p=Process.Start(psi)){
+    int timeout=Math.Min(300000,Math.Max(15000,count*2500+5000));
+    if(!p.WaitForExit(timeout)){try{p.Kill();}catch{}return "XDPPro 实时同步超时";}
+    string output="";try{output=(p.StandardOutput.ReadToEnd()+" "+p.StandardError.ReadToEnd()).Trim();}catch{}
+    if(p.ExitCode==0)return "已实时同步到 XDPPro 注释窗口";
+    if(p.ExitCode==2)return "XDPPro 未打开该工程，未实时同步";
+    if(p.ExitCode==3)return "XDPPro 未打开软元件注释窗口，实时同步未完成";
+    if(output.Length>180)output=output.Substring(0,180)+"…";
+    return "XDPPro 实时同步失败"+(string.IsNullOrEmpty(output)?"":"："+output);
+   }
+  }catch(Exception ex){return "XDPPro 实时同步失败："+ex.Message;}
  }
  void ExportAddressTable(DataGridView grid,string area){
-  EnsureValid();IEnumerable<DRangeRow> rows=grid.Rows.Cast<DataGridViewRow>().Select(r=>r.DataBoundItem as DRangeRow).Where(r=>r!=null).ToList();
-  using(var d=ExportDialog("CSV 地址表|*.csv",area+"区地址表.csv","导出 "+area+" 区地址表"))if(d.ShowDialog()==DialogResult.OK){
-   var lines=new List<string[]>{new[]{"地址区间","已用地址","匿名地址","可用地址","待核实地址","占用依据"}};
-   foreach(var row in rows)lines.Add(new[]{row.Block,row.Used,row.Anon,row.Available,row.Pending,row.Source});
-   WriteExport(d.FileName,Engine.Csv(lines),area+" 区地址表");
-  }
+  EnsureValid();List<AddressListRow> rows;if(!addressView.TryGetValue(grid,out rows))return;
+  var lines=new List<string[]>{new[]{"地址","状态","使用情况","地址注释"}};
+  foreach(var row in rows)lines.Add(new[]{row.Address,row.Status,row.Usage,row.Comment});
+  SaveTextAuto(area+"区地址表.csv",Engine.Csv(lines),area+" 区地址表");
  }
- // 默认打开到工程目录（通常是桌面上的工程文件夹），不再让 Windows 先落到可能无写权限的“文档”根目录。
- // 若工程目录不可写，依次回退到桌面、程序目录、临时目录，并通过写探测确认目录可写。
+ bool SaveComment(string project,string address,string value){
+  string err;var changes=new Dictionary<string,string>{{address,value}};
+  if(!Engine.UpdateRegComments(project,changes,out err)){MessageBox.Show(this,err,"保存注释失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);return false;}
+  if(value=="")result.AddressComments.Remove(address);else result.AddressComments[address]=value;
+  status.Text=SyncXdpPro(project,address,value);
+  return true;
+ }
+ string SyncXdpPro(string project,string address,string value){
+  try{
+   string helper=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"XdpCommentSync.exe");
+   if(!File.Exists(helper))return "已写回工程；未找到 XdpCommentSync.exe，未实时同步 XDPPro";
+   bool running=false;try{running=Process.GetProcessesByName("XDPPro").Length>0;}catch{}
+   if(!running)return "已写回工程（XDPPro 未运行，未实时同步）";
+   string tmp=Path.Combine(Path.GetTempPath(),"xdpcomment_"+Guid.NewGuid().ToString("N")+".txt");
+   File.WriteAllText(tmp,value??"",new UTF8Encoding(false));
+   try{
+    string args="--project "+QuoteArg(project)+" --address "+QuoteArg(address)+" --value-file "+QuoteArg(tmp);
+    var psi=new ProcessStartInfo(helper,args){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
+    using(var p=Process.Start(psi)){
+     if(!p.WaitForExit(7000)){try{p.Kill();}catch{}return "已写回工程；XDPPro 实时同步超时";}
+     string output="";try{output=(p.StandardOutput.ReadToEnd()+" "+p.StandardError.ReadToEnd()).Trim();}catch{}
+     if(p.ExitCode==0)return "已写回工程，并实时同步到 XDPPro 注释窗口："+address;
+     if(p.ExitCode==2)return "已写回工程（XDPPro 未打开该工程，未实时同步）";
+     if(p.ExitCode==3)return "已写回工程；XDPPro 未打开软元件注释窗口，实时同步未完成";
+     return "已写回工程；XDPPro 实时同步失败"+(string.IsNullOrEmpty(output)?"":"："+output);
+    }
+   }finally{try{File.Delete(tmp);}catch{}}
+  }catch(Exception ex){return "已写回工程；XDPPro 实时同步失败："+ex.Message;}
+ }
+ static string QuoteArg(string s){return "\""+(s??"").Replace("\"","\\\"")+"\"";}
+ // 不再经过系统“另存为”对话框：系统对话框在无写权限的目录会直接弹出权限错误。
+ // 改为自动选择可写目录直接写文件，并在程序目录、文档、临时目录之间回退。
  static bool CanWriteDirectory(string dir){
   string probe=null;
   try{probe=Path.Combine(dir,".plcguard_write_"+Guid.NewGuid().ToString("N")+".tmp");using(File.Create(probe)){}return true;}
   catch{return false;}
   finally{try{if(probe!=null&&File.Exists(probe))File.Delete(probe);}catch{}}
  }
- string ExportDirectory(){
+ List<string> ExportDirectories(){
   var dirs=new List<string>();
   try{if(!string.IsNullOrWhiteSpace(cfg.Project)){string p=Path.GetDirectoryName(cfg.Project);if(!string.IsNullOrWhiteSpace(p))dirs.Add(p);}}catch{}
   dirs.Add(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+  dirs.Add(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
   dirs.Add(AppDomain.CurrentDomain.BaseDirectory);
   dirs.Add(Path.GetTempPath());
-  foreach(string dir in dirs)if(!string.IsNullOrWhiteSpace(dir)&&Directory.Exists(dir)&&CanWriteDirectory(dir))return dir;
-  return Path.GetTempPath();
+  return dirs.Where(d=>!string.IsNullOrWhiteSpace(d)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
  }
- SaveFileDialog ExportDialog(string filter,string fileName,string title){
-  return new SaveFileDialog{Filter=filter,FileName=fileName,InitialDirectory=ExportDirectory(),Title=title,DefaultExt="csv",AddExtension=true,OverwritePrompt=true,RestoreDirectory=true};
+ static string AlternateExportPath(string path){
+  return Path.Combine(Path.GetDirectoryName(path),Path.GetFileNameWithoutExtension(path)+"_"+DateTime.Now.ToString("yyyyMMdd_HHmmss")+Path.GetExtension(path));
  }
- void WriteExport(string path,string content,string what){
-  try{File.WriteAllText(path,content,new UTF8Encoding(false));}
-  catch(UnauthorizedAccessException){throw new InvalidOperationException("没有写入权限："+path+"\r\n请另选桌面、工程目录或其他可写文件夹。");}
-  catch(IOException ex){throw new InvalidOperationException("写入失败："+path+"\r\n"+ex.Message);}
-  MessageBox.Show(what+" 已导出：\r\n"+path,"导出成功",MessageBoxButtons.OK,MessageBoxIcon.Information);
+ void SaveTextAuto(string fileName,string content,string what){
+  var errors=new List<string>();
+  foreach(string dir in ExportDirectories()){
+   if(!Directory.Exists(dir)||!CanWriteDirectory(dir))continue;
+   string first=Path.Combine(dir,fileName);
+   foreach(string path in new[]{first,AlternateExportPath(first)}){
+    try{File.WriteAllText(path,content,new UTF8Encoding(false));MessageBox.Show(what+" 已导出：\r\n"+path,"导出成功",MessageBoxButtons.OK,MessageBoxIcon.Information);return;}
+    catch(Exception ex){errors.Add(path+"："+ex.Message);}
+   }
+  }
+  throw new InvalidOperationException("导出失败，没有找到可写目录：\r\n"+string.Join("\r\n",errors.Distinct().ToArray()));
+ }
+ void SaveReportAuto(string fileName,string what){
+  var errors=new List<string>();
+  foreach(string dir in ExportDirectories()){
+   if(!Directory.Exists(dir)||!CanWriteDirectory(dir))continue;
+   string first=Path.Combine(dir,fileName);
+   foreach(string path in new[]{first,AlternateExportPath(first)}){
+    try{Engine.Report(result,path);MessageBox.Show(what+" 已导出：\r\n"+path,"导出成功",MessageBoxButtons.OK,MessageBoxIcon.Information);return;}
+    catch(Exception ex){errors.Add(path+"："+ex.Message);}
+   }
+  }
+  throw new InvalidOperationException("导出失败，没有找到可写目录：\r\n"+string.Join("\r\n",errors.Distinct().ToArray()));
  }
  void AddressStatsPage(){
-  var panel=new RoundedPanel{Dock=DockStyle.Fill,Padding=new Padding(8),Fill=Color.White};
-  var hint=new Label{Dock=DockStyle.Top,Height=44,ForeColor=Color.FromArgb(80,80,80),Text="地址管理概览按 PLC 型号容量和地址管理匿名区间统计：已用 / 匿名 / 可用（未使用且非匿名）三类互斥。\r\n匿名地址是程序自动管理或保留的区间，不能当作空闲地址；“来源”列区分工程手动配置与 XDPPro 型号默认配置。"};
-  addrInfo.Dock=DockStyle.Top;addrInfo.Height=30;addrInfo.ForeColor=Color.FromArgb(25,72,102);addrInfo.AutoEllipsis=true;addrInfo.TextAlign=ContentAlignment.MiddleLeft;addrInfo.Text="正在读取地址管理信息…";
+  var panel=new RoundedPanel{Dock=DockStyle.Fill,Padding=new Padding(16,12,16,14),Fill=Theme.Card,BorderColor=Theme.Border,Radius=18};
+  var hint=new Label{Dock=DockStyle.Top,Height=44,ForeColor=Theme.Muted,BackColor=Theme.Card,Font=new Font("Microsoft YaHei UI",9f),Text="地址管理概览按 PLC 型号容量和地址管理匿名区间统计：已用 / 匿名 / 可用（未使用且非匿名）三类互斥。\r\n匿名地址是程序自动管理或保留的区间，不能当作空闲地址；“来源”列区分工程手动配置与 XDPPro 型号默认配置。"};
+  addrInfo.Dock=DockStyle.Top;addrInfo.Height=30;addrInfo.ForeColor=Theme.Cyan;addrInfo.BackColor=Theme.Card;addrInfo.Font=new Font("Microsoft YaHei UI",9.1f,FontStyle.Bold);addrInfo.AutoEllipsis=true;addrInfo.TextAlign=ContentAlignment.MiddleLeft;addrInfo.Text="正在读取地址管理信息…";
   panel.Controls.Add(stats);panel.Controls.Add(hint);panel.Controls.Add(addrInfo);Page("地址管理",panel);
  }
  void BindStats(){
   var list=Engine.BuildStats(result);stats.DataSource=list;
-  Translate(stats,new[]{"区域","总地址范围","总点数","已用数","已用最高","可用(未用)","可用最高","匿名","待核实","匿名地址范围","匿名来源"});
-  if(stats.Columns.Count==11){stats.Columns[0].FillWeight=32;stats.Columns[1].FillWeight=75;stats.Columns[2].FillWeight=45;stats.Columns[3].FillWeight=42;stats.Columns[4].FillWeight=58;stats.Columns[5].FillWeight=55;stats.Columns[6].FillWeight=60;stats.Columns[7].FillWeight=40;stats.Columns[8].FillWeight=45;stats.Columns[9].FillWeight=155;stats.Columns[10].FillWeight=150;}
+  Translate(stats,new[]{"区域","总地址范围","总点数","已用","已用最高","可用","可用最高","匿名","匿名地址范围","匿名来源"});
+  if(stats.Columns.Count==10){stats.Columns[0].FillWeight=42;stats.Columns[1].FillWeight=110;stats.Columns[2].FillWeight=50;stats.Columns[3].FillWeight=42;stats.Columns[4].FillWeight=58;stats.Columns[5].FillWeight=45;stats.Columns[6].FillWeight=58;stats.Columns[7].FillWeight=55;stats.Columns[8].FillWeight=125;stats.Columns[9].FillWeight=110;}
   var byArea=new Dictionary<string,AddressStat>(StringComparer.OrdinalIgnoreCase);foreach(var s in list)byArea[s.Area]=s;
   foreach(var kv in addressSummaries){AddressStat s;if(byArea.TryGetValue(kv.Key,out s))kv.Value.Text=AddressSummary(s);else kv.Value.Text=kv.Key+" 区：无统计";}
   addrInfo.Text="型号："+(string.IsNullOrWhiteSpace(result.PlcModel)?"—":result.PlcModel)+(string.IsNullOrWhiteSpace(result.PlcSerial)?"":"（"+result.PlcSerial+"）")+"  ｜  容量："+(string.IsNullOrWhiteSpace(result.CapacitySource)?"—":result.CapacitySource)+"  ｜  匿名地址："+(string.IsNullOrWhiteSpace(result.AnonSource)?"—":result.AnonSource);
@@ -156,9 +430,9 @@ public class MainForm:Form {
   if(s.HighestFree!="—")sb.Append("（最高 ").Append(s.HighestFree).Append("）");
   sb.Append("｜匿名 ").Append(s.AnonCount);
   if(s.AnonRanges!="—")sb.Append("（").Append(s.AnonRanges).Append("）");
-  sb.Append("｜待核实 ").Append(s.PendingCount);return sb.ToString();
+  return sb.ToString();
  }
- void GlobalVarPage(){var panel=new RoundedPanel{Dock=DockStyle.Fill,Padding=new Padding(8),Fill=Color.White};var hint=new Label{Dock=DockStyle.Top,Height=42,Text="全局变量表中映射的地址会实时读取并计入各地址表的已用范围；双击一行查看来源。未在表中映射、仅在指令里出现的变量也会按变量名解析到对应地址。",ForeColor=Color.FromArgb(80,80,80)};panel.Controls.Add(gvars);panel.Controls.Add(hint);Page("全局变量表",panel);
+ void GlobalVarPage(){var panel=new RoundedPanel{Dock=DockStyle.Fill,Padding=new Padding(16,12,16,14),Fill=Theme.Card,BorderColor=Theme.Border,Radius=18};var hint=new Label{Dock=DockStyle.Top,Height=42,Text="全局变量表中映射的地址会实时读取并计入各地址表的已用范围；双击一行查看来源。未在表中映射、仅在指令里出现的变量也会按变量名解析到对应地址。",ForeColor=Theme.Muted,BackColor=Theme.Card,Font=new Font("Microsoft YaHei UI",9f)};panel.Controls.Add(gvars);panel.Controls.Add(hint);Page("全局变量表",panel);
   gvars.CellDoubleClick+=(s,e)=>{if(e.RowIndex<0)return;var row=gvars.Rows[e.RowIndex].DataBoundItem as GlobalVarRow;if(row==null)return;MessageBox.Show("变量名："+row.Name+"\r\n类型："+row.VarType+"\r\n映射地址："+row.VarMap+"\r\n占用范围："+row.Range+"\r\n注释："+row.Comment+"\r\n\r\n来源："+row.Source,"全局变量");};
  }
  void BindGlobalVars(){var rows=result.GlobalVars.Select(g=>new GlobalVarRow{Name=g.Name,VarType=g.VarType,VarMap=string.IsNullOrWhiteSpace(g.VarMap)?"—":g.VarMap,Range=string.IsNullOrEmpty(g.Area)?"—":g.Range,Comment=g.Comment,Source=g.Source}).ToList();gvars.DataSource=rows;Translate(gvars,new[]{"变量名","类型","映射地址","占用范围","注释","来源"});if(gvars.Columns.Count==6){gvars.Columns[0].FillWeight=110;gvars.Columns[1].FillWeight=70;gvars.Columns[2].FillWeight=70;gvars.Columns[3].FillWeight=80;gvars.Columns[4].FillWeight=90;gvars.Columns[5].FillWeight=120;}}
@@ -168,21 +442,16 @@ public class MainForm:Form {
  string Signature(){if(string.IsNullOrWhiteSpace(cfg.Project))return "";try{var f=new FileInfo(cfg.Project);return cfg.Project+":"+f.Length+":"+f.LastWriteTimeUtc.Ticks;}catch{return cfg.Project+":missing";}}
  async void Scan(){if(busy)return;busy=true;valid=false;status.Text="正在读取已保存内容…";string before=Signature();string p=cfg.Project;
   try{var next=await Task.Run(()=>Engine.Analyze(p,new string[0],""));if(before!=Signature()||p!=cfg.Project){signature="";status.Text="工程文件正在变化，等待下一次稳定读取。";return;}
-   result=next;signature=before;valid=true;ShowFindings();symbols.DataSource=result.Symbols;Translate(symbols,new[]{"符号","地址","注释","来源"});BindGlobalVars();BindMap(dmap,Engine.BuildDTable(result));BindMap(hdmap,Engine.BuildHDTable(result));BindMap(cdmap,Engine.BuildCDTable(result));BindMap(tdmap,Engine.BuildTDTable(result));BindMap(cmap,Engine.BuildCTable(result));BindMap(tmap,Engine.BuildTTable(result));BindMap(mmap,Engine.BuildMTable(result));BindMap(hmmap,Engine.BuildHMTable(result));BindStats();
-   int gaps=result.Findings.Count(f=>f.Level=="未覆盖");coverage.Text=string.Format((string.IsNullOrWhiteSpace(result.PlcModel)?"":result.PlcModel+" · ")+"{0} 个符号 · {7} 个全局变量（{8} 个已映射地址）· 程序段 {1}/{2} 已解析 · 指令 {3}/{4} 已识别 · {5} 项待复核 · {6} 项未覆盖｜容量与匿名地址见“地址管理”页",result.Symbols.Count,result.DecodedBlocks,result.Blocks.Count,result.Known,result.Lines,result.Findings.Count(f=>f.Level!="未覆盖"),gaps,result.GlobalVars.Count,result.GlobalVars.Count(g=>!string.IsNullOrEmpty(g.Area)));coverage.ForeColor=gaps>0?Color.FromArgb(157,86,0):Color.FromArgb(25,72,102);
+    result=next;signature=before;valid=true;ShowFindings();symbols.DataSource=result.Symbols;Translate(symbols,new[]{"符号","地址","注释","来源"});BindGlobalVars();BindMap(dmap,Engine.BuildAddressList(result,"D"));BindMap(hdmap,Engine.BuildAddressList(result,"HD"));BindMap(cdmap,Engine.BuildAddressList(result,"CD"));BindMap(tdmap,Engine.BuildAddressList(result,"TD"));BindMap(cmap,Engine.BuildAddressList(result,"C"));BindMap(tmap,Engine.BuildAddressList(result,"T"));BindMap(mmap,Engine.BuildAddressList(result,"M"));BindMap(hmmap,Engine.BuildAddressList(result,"HM"));BindStats();
+    int gaps=result.Findings.Count(f=>f.Level=="未覆盖");coverage.Text=string.Format((string.IsNullOrWhiteSpace(result.PlcModel)?"":result.PlcModel+" · ")+"{0} 个符号 · {7} 个全局变量（{8} 个已映射地址）· 程序段 {1}/{2} 已解析 · 指令 {3}/{4} 已识别 · {5} 项待复核 · {6} 项未覆盖｜容量与匿名地址见“地址管理”页",result.Symbols.Count,result.DecodedBlocks,result.Blocks.Count,result.Known,result.Lines,result.Findings.Count(f=>f.Level!="未覆盖"),gaps,result.GlobalVars.Count,result.GlobalVars.Count(g=>!string.IsNullOrEmpty(g.Area)));coverage.ForeColor=gaps>0?Theme.Yellow:Theme.Muted;
    status.Text="已更新 "+DateTime.Now.ToString("HH:mm:ss")+"  |  "+(watch.Checked?"每2秒检查文件变化":"自动复查已暂停")+"  |  结果为静态候选，需人工核对执行条件。";
-   }catch(Exception ex){signature="";status.Text="读取失败，旧结果已失效："+ex.Message;coverage.Text="读取失败 / 不得据此判断地址占用";coverage.ForeColor=Color.Firebrick;findings.DataSource=null;symbols.DataSource=null;gvars.DataSource=null;stats.DataSource=null;dmap.DataSource=null;hdmap.DataSource=null;cdmap.DataSource=null;tdmap.DataSource=null;cmap.DataSource=null;tmap.DataSource=null;mmap.DataSource=null;hmmap.DataSource=null;addressRows.Clear();addrInfo.Text="读取失败 / 不得据此判断地址容量";foreach(var label in addressSummaries.Values)label.Text="读取失败，地址统计不可用";}
+    }catch(Exception ex){signature="";status.Text="读取失败，旧结果已失效："+ex.Message;coverage.Text="读取失败 / 不得据此判断地址占用";coverage.ForeColor=Theme.Red;findings.DataSource=null;symbols.DataSource=null;gvars.DataSource=null;stats.DataSource=null;dmap.DataSource=null;hdmap.DataSource=null;cdmap.DataSource=null;tdmap.DataSource=null;cmap.DataSource=null;tmap.DataSource=null;mmap.DataSource=null;hmmap.DataSource=null;addressRows.Clear();addrInfo.Text="读取失败 / 不得据此判断地址容量";foreach(var label in addressSummaries.Values)label.Text="读取失败，地址统计不可用";}
   finally{busy=false;}
  }
- void ShowFindings(){string q=filter.Text.Trim();findings.DataSource=result.Findings.Where(f=>q==""||string.Join(" ",new[]{f.Level,f.Kind,f.Address,f.Location,f.Detail}).IndexOf(q,StringComparison.OrdinalIgnoreCase)>=0).ToList();Translate(findings,new[]{"级别","类型","地址","位置","详情"});if(findings.Columns.Count==5){findings.Columns[0].FillWeight=35;findings.Columns[1].FillWeight=65;findings.Columns[2].FillWeight=65;findings.Columns[3].FillWeight=130;findings.Columns[4].FillWeight=180;}foreach(DataGridViewRow row in findings.Rows){var f=row.DataBoundItem as Finding;if(f!=null)row.DefaultCellStyle.ForeColor=f.Level=="高"?Color.Firebrick:f.Level=="未覆盖"?Color.FromArgb(150,85,20):Color.FromArgb(25,50,75);}}
+ void ShowFindings(){string q=filter.Text.Trim();findings.DataSource=result.Findings.Where(f=>q==""||string.Join(" ",new[]{f.Level,f.Kind,f.Address,f.Location,f.Detail}).IndexOf(q,StringComparison.OrdinalIgnoreCase)>=0).ToList();Translate(findings,new[]{"级别","类型","地址","位置","详情"});if(findings.Columns.Count==5){findings.Columns[0].FillWeight=35;findings.Columns[1].FillWeight=65;findings.Columns[2].FillWeight=65;findings.Columns[3].FillWeight=130;findings.Columns[4].FillWeight=180;}foreach(DataGridViewRow row in findings.Rows){var f=row.DataBoundItem as Finding;if(f!=null)row.DefaultCellStyle.ForeColor=f.Level=="高"?Theme.Red:f.Level=="未覆盖"?Theme.Yellow:Color.FromArgb(205,220,242);}}
  static void Translate(DataGridView g,string[] names){for(int i=0;i<g.Columns.Count&&i<names.Length;i++)g.Columns[i].HeaderText=names[i];}
  void SaveReport(){
-  EnsureValid();using(var d=ExportDialog("CSV 报告|*.csv","地址检查报告.csv","导出检查报告"))if(d.ShowDialog()==DialogResult.OK){
-   try{Engine.Report(result,d.FileName);}
-   catch(UnauthorizedAccessException){throw new InvalidOperationException("没有写入权限："+d.FileName+"\r\n请另选桌面、工程目录或其他可写文件夹。");}
-   catch(IOException ex){throw new InvalidOperationException("写入失败："+d.FileName+"\r\n"+ex.Message);}
-   MessageBox.Show("检查报告已导出：\r\n"+d.FileName,"导出成功",MessageBoxButtons.OK,MessageBoxIcon.Information);
-  }
+  EnsureValid();SaveReportAuto("地址检查报告.csv","检查报告");
  }
 }
 public static class Program {

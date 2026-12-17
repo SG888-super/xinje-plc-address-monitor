@@ -63,9 +63,41 @@ public static class Tests {
   Check(Parse("LD>= D6 K10").Accesses.First(a=>a.Token=="D6").Range=="D6","word comparison does not reserve D7");
   Check(Parse("DLD>= D6 K10").Accesses.First(a=>a.Token=="D6").Range=="D6..D7","double word comparison reserves D7");
   Check(Parse("DEDIV D1530 D1526 D1532").Accesses.First(a=>a.Write).Range=="D1532..D1535","DEDIV quotient and remainder four words");
+  // ---- 通讯指令 ----
+  var rreg=Parse("REGR K1 K-7856 K2 D4000 K2");
+  Check(rreg.Unknown==0&&rreg.Accesses.Any(a=>a.Area=="D"&&a.Start==4000*16&&a.End==4001*16+15&&a.Write),"REGR local write range");
+  Check(Parse("REGW K1 H216 HD50 K2").Unknown==0&&Parse("REGW K1 H216 HD50 K2").Accesses.Any(a=>a.Area=="HD"&&a.Start==50*16&&a.End==50*16+15&&!a.Write),"REGW local source");
+  var mrgw=Parse("MRGW K1 H714 K2 D15028 K2");
+  Check(mrgw.Unknown==0&&mrgw.Accesses.Any(a=>a.Area=="D"&&a.Start==15028*16&&a.End==15029*16+15&&!a.Write),"MRGW local source range");
+  var colr=Parse("COLR K1 K500 K3 M1 K2");
+  Check(colr.Unknown==0&&colr.Accesses.Any(a=>a.Area=="M"&&a.Start==1&&a.End==3&&a.Write),"COLR local coil range");
+  var colw=Parse("COLW K1 K500 Y0 K2");
+  Check(colw.Unknown==0&&colw.Accesses.Any(a=>a.Area=="Y"&&a.Start==0&&a.End==0&&!a.Write),"COLW local coil");
+  var mclw=Parse("MCLW K1 K500 K3 M1 K2");
+  Check(mclw.Unknown==0&&mclw.Accesses.Any(a=>a.Area=="M"&&a.Start==1&&a.End==3&&!a.Write),"MCLW local coil range");
+  var send=Parse("SEND D10 K4 K2");
+  Check(send.Unknown==0&&send.Accesses.Any(a=>a.Area=="D"&&a.Start==10*16&&a.End==13*16+15&&!a.Write),"SEND local buffer");
+  var rcv=Parse("RCV D20 K4 K2");
+  Check(rcv.Unknown==0&&rcv.Accesses.Any(a=>a.Area=="D"&&a.Start==20*16&&a.End==23*16+15&&a.Write),"RCV local buffer");
+  var cfgcr=Parse("CFGCR HD0 K8 K2");
+  Check(cfgcr.Unknown==0&&cfgcr.Accesses.Any(a=>a.Area=="HD"&&a.Start==0&&a.End==7*16+15&&a.Write),"CFGCR local params");
+  var cfgcw=Parse("CFGCW HD0 K8 K2");
+  Check(cfgcw.Unknown==0&&cfgcw.Accesses.Any(a=>a.Area=="HD"&&a.Start==0&&a.End==7*16+15&&!a.Write),"CFGCW local params");
+  var sopen=Parse("S_OPEN K1 K1 K0 HD100 M100");
+  Check(sopen.Unknown==0&&sopen.Accesses.Any(a=>a.Area=="HD"&&a.Start==100*16&&a.End==108*16+15)&&sopen.Accesses.Any(a=>a.Area=="M"&&a.Start==100&&a.End==109),"S_OPEN parameter and flag blocks");
+  var ssend=Parse("S_SEND K1 D1000 K550");
+  Check(ssend.Unknown==0&&ssend.Accesses.Any(a=>a.Area=="D"&&a.Start==1000*16&&a.End==1549*16+15&&!a.Write),"S_SEND local buffer");
+  var srcv=Parse("S_RCV K1 D1600 K400");
+  Check(srcv.Unknown==0&&srcv.Accesses.Any(a=>a.Area=="D"&&a.Start==1600*16&&a.End==1999*16+15&&a.Write),"S_RCV local buffer");
+  var mtcp=Parse("M_TCP K1 K1 K0 K3 M10 K1");
+  Check(mtcp.Unknown==0&&mtcp.Accesses.Any(a=>a.Area=="M"&&a.Start==10&&a.End==12&&a.Write),"M_TCP read coils local range");
+  var mtcpw=Parse("M_TCP K1 K16 K0 K2 D300 K1");
+  Check(mtcpw.Unknown==0&&mtcpw.Accesses.Any(a=>a.Area=="D"&&a.Start==300*16&&a.End==301*16+15&&!a.Write),"M_TCP write registers local range");
+  var dyncomm=Parse("REGR K1 K0 D100 D200 K2");
+  Check(dyncomm.Unknown==1&&Kind(dyncomm,"通讯长度"),"dynamic communication length flagged");
   foreach(string area in new[]{"D","HD","M"}){
    var rr=Parse("MYSTERY "+area+"5");var table=Engine.BuildAddressTable(rr,area,19,10);
-   Check(table[0].Used.Contains(area+"5")&&table[0].Available.Contains(area+"0")&&table[0].Available.Contains("待核实")&&table[1].Block==area+"10–"+area+"19","visible uncertain free ranges "+area);
+   Check(table[0].Used.Contains(area+"5")&&table[0].Available.Contains(area+"0")&&!table[0].Available.Contains("待核实")&&table[1].Block==area+"10–"+area+"19","unknown instruction no longer shows pending suffix "+area);
   }
   // ---- 符号（UNS/SMB）----
   var sym=new Result();sym.Symbols.Add(new Symbol{Name="speed",Address="D1",Note="a",Source="A"});sym.Symbols.Add(new Symbol{Name="speed",Address="D2",Note="b",Source="B"});Engine.FinalizeResult(sym);Check(Kind(sym,"同名不同地址"),"symbol duplicate names");
@@ -107,9 +139,63 @@ public static class Tests {
    Check(rr.CommentAddresses.Any(a=>a.Area=="X"&&a.Start==16),"regcomment X octal address parsed");
    Check(rr.AreaMax["D"]>=48044&&rr.AreaMax["HD"]>=4500,"area max reflects register comment addresses");
    Check(Engine.EffectiveMax(rr,"D",0,10)==48049,"effective max rounds up to block boundary");
-   Check(Engine.BuildDTable(rr)[4804].Used.Contains("D48044"),"regcomment address appears in D table used column");
+    Check(!Engine.BuildDTable(rr)[4804].Used.Contains("D48044"),"regcomment address is not counted as used");
    Check(!rr.Findings.Any(f=>f.Kind=="地址越界"),"regcomment addresses not flagged overflow");
+   Check(rr.AddressComments["D3168"]=="Z轴移动量"&&rr.AddressComments["HD4500"]=="牙距","compressed address comments keep note text");
+   Check(Engine.BuildDTable(rr)[316].Comment.Contains("D3168 Z轴移动量"),"address table comment column shows live note");
   }
+  using(var archive=new MemoryStream()){
+   using(var zip=new System.IO.Compression.ZipArchive(archive,System.IO.Compression.ZipArchiveMode.Create,true)){
+    var en=zip.CreateEntry("plc1/regcomment.xmd");using(var sw=new StreamWriter(en.Open()))sw.Write("<SeriableRegComment><RegComments><RegComment><RegName>D500</RegName><Comment>当前脉冲数</Comment></RegComment><RegComment><Address>D501</Address><Comment>旧格式注释</Comment></RegComment></RegComments><CompressRegComments /></SeriableRegComment>");
+   }
+   var rr=new Result();Engine.RegComments(rr,archive.ToArray(),"fixture.xdp");
+   Check(rr.AddressComments["D500"]=="当前脉冲数"&&rr.AddressComments["D501"]=="旧格式注释","structured regcomment uses RegName/Address and comment text");
+  }
+  var cr=new Result();cr.AddressComments["D500"]="当前脉冲数";
+  cr.CommentAddresses.Add(new Access{Area="D",Start=500*16,End=500*16+15,Token="D500",Location="test",Op="地址管理"});
+  cr.GlobalVars.Add(new GlobalVar{Name="当前脉冲数",VarType="LINT",Area="D",Start=500,End=503,Source="test"});
+  Engine.FinalizeResult(cr);
+  var crow=Engine.BuildDTable(cr).First(r=>r.Block.StartsWith("D500–"));
+  Check(crow.Comment.Contains("当前脉冲数")&&crow.Comment.Contains("D500–D503")&&crow.Comment.Contains("64 位"),"comment column shows multiword type width");
+  var br=new Result();br.AddressComments["D500"]="当前脉冲数";
+  br.CommentAddresses.Add(new Access{Area="D",Start=500*16,End=500*16+15,Token="D500",Location="test",Op="地址管理"});
+  br.Accesses.Add(new Access{Area="D",Start=500*16,End=500*16+3,Token="D500.0",Location="test",Op="MOV"});
+  Engine.FinalizeResult(br);
+  var brow=Engine.BuildDTable(br).First(r=>r.Block.StartsWith("D500–"));
+  Check(brow.Comment.Contains("4/16")&&brow.Comment.Contains(".0–.3"),"comment column shows used bit count and spans");
+  var flat=Engine.BuildAddressList(cr,"D");
+  var f500=flat.First(r=>r.Address=="D500");
+  Check(f500.Status=="已用"&&f500.Usage.Contains("D500–D503")&&f500.Usage.Contains("64 位")&&f500.Comment=="当前脉冲数","flat address row shows status usage and editable comment");
+  var flatBits=Engine.BuildAddressList(br,"D").First(r=>r.Address=="D500");
+  Check(flatBits.Usage.Contains("4/16")&&flatBits.Usage.Contains(".0–.3")&&flatBits.Comment=="当前脉冲数","flat address row shows bit usage separately from comment");
+  Check(flat.First(r=>r.Address=="D0").Status=="可用"&&flat.First(r=>r.Address=="D0").Comment=="","flat address row shows free status and empty comment");
+  var co=new Result();co.AddressComments["D10"]="仅注释";
+  co.CommentAddresses.Add(new Access{Area="D",Start=10*16,End=10*16+15,Token="D10",Location="test",Op="地址管理"});
+  Engine.FinalizeResult(co);
+  var coFlat=Engine.BuildAddressList(co,"D").First(r=>r.Address=="D10");
+  Check(coFlat.Status=="可用"&&coFlat.Comment=="仅注释"&&coFlat.Usage=="","comment alone does not mark an address used");
+  Check(Engine.BuildDTable(co).First(r=>r.Block.StartsWith("D10–")).Used=="—","grouped table also ignores comment-only address");
+  string tmpXdp=Path.Combine(Path.GetTempPath(),"plcguard_comment_"+Guid.NewGuid().ToString("N")+".xdp");
+  try{
+   using(var fs=File.Create(tmpXdp))using(var zip=new System.IO.Compression.ZipArchive(fs,System.IO.Compression.ZipArchiveMode.Create)){
+    var en=zip.CreateEntry("plc1/regcomment.xmd");using(var sw=new StreamWriter(en.Open()))sw.Write("<SeriableRegComment><Version>1</Version><RegComments /><CompressRegComments>D500:旧注释\nD501:保留注释\n</CompressRegComments></SeriableRegComment>");
+    var en2=zip.CreateEntry("plc1/other.txt");using(var sw=new StreamWriter(en2.Open()))sw.Write("keep");
+   }
+   var changes=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase){{"D500","当前脉冲数"},{"D501",""},{"D502","新增注释"}};
+   string err;bool ok=Engine.UpdateRegComments(tmpXdp,changes,out err);
+   Check(ok&&string.IsNullOrEmpty(err),"update regcomment returns success");
+   byte[] changed=File.ReadAllBytes(tmpXdp);var wr=new Result();Engine.RegComments(wr,changed,"temp.xdp");
+   Check(wr.AddressComments["D500"]=="当前脉冲数"&&!wr.AddressComments.ContainsKey("D501")&&wr.AddressComments["D502"]=="新增注释","regcomment writeback updates deletes and adds compressed notes");
+   using(var z=new System.IO.Compression.ZipArchive(new MemoryStream(changed),System.IO.Compression.ZipArchiveMode.Read)){
+    var oe=z.GetEntry("plc1/other.txt");using(var sr=new StreamReader(oe.Open()))Check(sr.ReadToEnd()=="keep","regcomment writeback preserves other zip entries");
+   }
+   using(var fs=File.Create(tmpXdp))using(var zip=new System.IO.Compression.ZipArchive(fs,System.IO.Compression.ZipArchiveMode.Create)){
+    var en=zip.CreateEntry("plc1/regcomment.xmd");using(var sw=new StreamWriter(en.Open()))sw.Write("<SeriableRegComment><RegComments><RegComment><RegName>D600</RegName><Comment>旧结构注释</Comment></RegComment></RegComments><CompressRegComments /></SeriableRegComment>");
+   }
+   ok=Engine.UpdateRegComments(tmpXdp,new Dictionary<string,string>{{"D600","结构化更新"}},out err);
+   var ws=new Result();Engine.RegComments(ws,File.ReadAllBytes(tmpXdp),"temp.xdp");
+   Check(ok&&ws.AddressComments["D600"]=="结构化更新","regcomment writeback updates structured notes");
+  }finally{try{File.Delete(tmpXdp);}catch{}}
   var dyn=Parse("DMOV D0 D42004");Check(dyn.AreaMax["D"]>=42005,"area max from instruction wide write");
   // ---- 容量整段展示：型号容量 + 地址管理配置 ----
   using(var archive=new MemoryStream()){
@@ -173,6 +259,36 @@ public static class Tests {
   var ffr=new Result();ffr.Capacity["D"]=69999;ffr.Anonymous["D"]=new List<AddrSpan>{new AddrSpan(35000,69999)};
   Check(Engine.FindFree(ffr,"D",34999,36000,1,new Access[0])==34999,"allocator can use last user address D34999");
   Check(Engine.FindFree(ffr,"D",35000,36000,1,new Access[0])==-1,"allocator skips anonymous addresses");
+  // ---- FB/POU 引脚直接填写寄存器：按引脚类型计算占用宽度 ----
+  string pouXml="<?xml version=\"1.0\" encoding=\"utf-8\"?><SerialPOU><POUList><POUInfo><Name>FB_LAD</Name><ParamVars>"
+   +"<VarDataInfo><BaseInfo><VarName>VAR2</VarName><VarClassify>VAR_INPUT</VarClassify><VarType>INT</VarType></BaseInfo></VarDataInfo>"
+   +"<VarDataInfo><BaseInfo><VarName>VAR1</VarName><VarClassify>VAR_OUTPUT</VarClassify><VarType>INT</VarType></BaseInfo></VarDataInfo>"
+   +"</ParamVars><Type>FunctionBlock</Type><Language>LAD</Language></POUInfo></POUList>"
+   +"<STPOUList><POUInfo><Name>FB_WIDE</Name><ParamVars>"
+   +"<VarDataInfo><BaseInfo><VarName>inArr</VarName><VarClassify>VAR_INPUT</VarClassify><VarType>DINT[20]</VarType></BaseInfo></VarDataInfo>"
+   +"<VarDataInfo><BaseInfo><VarName>outStr</VarName><VarClassify>VAR_OUTPUT</VarClassify><VarType>STRING(21)</VarType></BaseInfo></VarDataInfo>"
+   +"</ParamVars><Type>FunctionBlock</Type><Language>ST</Language></POUInfo></STPOUList></SerialPOU>";
+  string gvXml="<SerialGlobalVarTable><GlobalVarTableList><GVT><GlobalVars>"
+   +"<VarDataInfo><BaseInfo><VarName>FB_LAD_1</VarName><VarClassify>VAR_GLOBAL</VarClassify><VarType>FB_LAD</VarType><VarMap /></BaseInfo></VarDataInfo>"
+   +"<VarDataInfo><BaseInfo><VarName>FB_WIDE_1</VarName><VarClassify>VAR_GLOBAL</VarClassify><VarType>FB_WIDE</VarType><VarMap /></BaseInfo></VarDataInfo>"
+   +"</GlobalVars></GVT></GlobalVarTableList></SerialGlobalVarTable>";
+  string ladXml="<SeriableLadModules><LadModuleInfos><LadModuleInfo><Caption>T</Caption><LadNodes><CompressLadNodes>"
+   +"0:0,0,2,LD\tSM0,11,0,45,FB_LAD_1\t(\tVAR2 :=D560\t|VAR1 =&gt;D60\t),\n"
+   +"1:0,0,2,LD\tSM0,11,0,45,FB_WIDE_1\t(\tinArr :=D1000\t|outStr =&gt;D2000\t),\n"
+   +"</CompressLadNodes></LadNodes></LadModuleInfo></LadModuleInfos></SeriableLadModules>";
+  using(var archive=new MemoryStream()){
+   using(var zip=new System.IO.Compression.ZipArchive(archive,System.IO.Compression.ZipArchiveMode.Create,true)){
+    var e1=zip.CreateEntry("plc1/poulist.xmd");using(var sw=new StreamWriter(e1.Open()))sw.Write(pouXml);
+    var e2=zip.CreateEntry("plc1/globalvartablelist.xmd");using(var sw=new StreamWriter(e2.Open()))sw.Write(gvXml);
+    var e3=zip.CreateEntry("plc1/ladmodules.xmd");using(var sw=new StreamWriter(e3.Open()))sw.Write(ladXml);
+   }
+   var pr=new Result();Engine.GlobalVars(pr,archive.ToArray(),"fixture.xdp");Engine.Xdp(pr,archive.ToArray(),"fixture.xdp");Engine.FinalizeResult(pr);
+   Check(!pr.Findings.Any(f=>f.Kind=="未知指令"),"FB calls recognized by POU definitions");
+   Check(pr.Accesses.Any(a=>a.Area=="D"&&a.Start==560*16&&a.End==560*16+15&&!a.Write),"POU INT input pin D560 occupies one word");
+   Check(pr.Accesses.Any(a=>a.Area=="D"&&a.Start==60*16&&a.End==60*16+15&&a.Write),"POU INT output pin D60 occupies one word");
+   Check(pr.Accesses.Any(a=>a.Area=="D"&&a.Start==1000*16&&a.End==1039*16+15&&!a.Write),"POU DINT[20] input occupies 40 words");
+   Check(pr.Accesses.Any(a=>a.Area=="D"&&a.Start==2000*16&&a.End==2010*16+15&&a.Write),"POU STRING(21) output occupies 11 words");
+  }
   Console.WriteLine("TOTAL "+count+" passed");return 0;
  }catch(Exception ex){Console.Error.WriteLine(ex.ToString());return 1;}}
 }
