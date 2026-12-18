@@ -10,7 +10,8 @@ try {
     & $taskCompiler /nologo /target:exe /out:build\PLCGuard.Check.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Xml.dll /r:System.Core.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /win32icon:src\app.ico src\Engine.cs src\App.cs src\Tests.cs src\ModelCatalog.cs src\UiTheme.cs
     if ($LASTEXITCODE -ne 0) { throw 'Check build failed' }
 
-    & $taskCompiler /nologo /target:exe /out:build\XdpCommentSync.exe /r:System.dll /r:System.Core.dll /r:System.Drawing.dll src\XdpCommentSync.cs
+    $uiaDir = 'C:\Windows\Microsoft.NET\assembly\GAC_MSIL'
+    & $taskCompiler /nologo /target:exe /platform:x86 /out:build\XdpCommentSync.exe /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:"$uiaDir\UIAutomationClient\v4.0_4.0.0.0__31bf3856ad364e35\UIAutomationClient.dll" /r:"$uiaDir\UIAutomationTypes\v4.0_4.0.0.0__31bf3856ad364e35\UIAutomationTypes.dll" /r:"$uiaDir\WindowsBase\v4.0_4.0.0.0__31bf3856ad364e35\WindowsBase.dll" src\XdpCommentSync.cs
     if ($LASTEXITCODE -ne 0) { throw 'XDP sync helper build failed' }
 
     & .\build\PLCGuard.Check.exe --self-test

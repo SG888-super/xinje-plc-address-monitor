@@ -473,7 +473,7 @@ public class DarkScrollBar : Control {
 public class FastGrid : DataGridView {
  [DllImport("uxtheme.dll",CharSet=CharSet.Unicode)] static extern int SetWindowTheme(IntPtr hwnd,string subApp,string subId);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd,System.Text.StringBuilder sb,int n);
- public Func<bool> CopyCommentsRequested,PasteCommentsRequested;
+ public Func<bool> CopyCommentsRequested,PasteCommentsRequested,CopyTextRequested,CopySelectedTextRequested;
  int hoverRow=-1;
  DarkScrollBar vbar;bool silentScroll=false;
  public FastGrid(){
@@ -501,7 +501,7 @@ public class FastGrid : DataGridView {
  }
  protected override bool ProcessCmdKey(ref Message msg,Keys keyData){
   if(!IsCurrentCellInEditMode){
-   if(keyData==(Keys.Control|Keys.C)){var h=CopyCommentsRequested;if(h!=null&&h())return true;}
+   if(keyData==(Keys.Control|Keys.C)){var selt=CopySelectedTextRequested;if(selt!=null&&selt())return true;var h=CopyCommentsRequested;if(h!=null&&h())return true;var t=CopyTextRequested;if(t!=null&&t())return true;}
    else if(keyData==(Keys.Control|Keys.V)){var h=PasteCommentsRequested;if(h!=null&&h())return true;}
   }
   return base.ProcessCmdKey(ref msg,keyData);
@@ -547,5 +547,57 @@ public class FastGrid : DataGridView {
   base.OnCellFormatting(e);
   if(e.RowIndex>=0&&e.RowIndex==hoverRow)e.CellStyle.BackColor=Color.FromArgb(19,32,57);
  }
+}
+// 表格只读文字局部选择：用原生只读 TextBox 覆盖单元格，拖选、蓝色高亮、Ctrl+C 全部由 Windows 原生文本控件完成（和浏览器/记事本选中文字一致）。
+public class CellTextSelection {
+ readonly DataGridView grid; readonly Func<int,int,string> provider; readonly TextBox box;
+ int row=-1,col=-1;
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr hWnd,int msg,IntPtr wParam,IntPtr lParam);
+ const int WM_LBUTTONDOWN=0x0201;
+ public CellTextSelection(DataGridView g,Func<int,int,string> textProvider){
+  grid=g;provider=textProvider;
+  box=new TextBox{Visible=false,ReadOnly=true,BorderStyle=BorderStyle.None,Multiline=false,ShortcutsEnabled=true,TabStop=false,AutoSize=false,Cursor=Cursors.IBeam,BackColor=g.BackColor};
+  g.Controls.Add(box);
+  g.CellMouseDown+=OnDown;
+  g.Scroll+=(s,e)=>Hide();
+  g.MouseWheel+=(s,e)=>Hide();
+  g.SizeChanged+=(s,e)=>Hide();
+  box.Leave+=(s,e)=>Hide();
+  box.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Escape){Hide();g.Focus();}};
+ }
+ int LeftPad(int c){return grid.DefaultCellStyle.Padding.Left+grid.Columns[c].DefaultCellStyle.Padding.Left;}
+ int RightPad(int c){return grid.DefaultCellStyle.Padding.Right+grid.Columns[c].DefaultCellStyle.Padding.Right;}
+ void OnDown(object s,DataGridViewCellMouseEventArgs e){
+  if(e.Button!=MouseButtons.Left||e.RowIndex<0||e.ColumnIndex<0){Hide();return;}
+  if(!grid.Columns[e.ColumnIndex].ReadOnly){Hide();return;}
+  string text=provider(e.RowIndex,e.ColumnIndex)??"";if(text.Length==0){Hide();return;}
+  row=e.RowIndex;col=e.ColumnIndex;
+  DataGridViewCell cell=grid.Rows[row].Cells[col];DataGridViewCellStyle style=cell.InheritedStyle;
+  box.Font=style.Font??grid.Font;
+  Color bc=style.BackColor;if(bc.IsEmpty||bc==Color.Transparent)bc=grid.DefaultCellStyle.BackColor;if(bc.IsEmpty||bc==Color.Transparent)bc=grid.BackColor;
+  Color fc=style.ForeColor;if(fc.IsEmpty)fc=grid.ForeColor;
+  box.BackColor=bc;box.ForeColor=fc;
+  var align=style.Alignment;if(align==DataGridViewContentAlignment.NotSet)align=grid.DefaultCellStyle.Alignment;
+  bool center=align==DataGridViewContentAlignment.MiddleCenter||align==DataGridViewContentAlignment.TopCenter||align==DataGridViewContentAlignment.BottomCenter;
+  bool right=align==DataGridViewContentAlignment.MiddleRight||align==DataGridViewContentAlignment.TopRight||align==DataGridViewContentAlignment.BottomRight;
+  Rectangle rect=grid.GetCellDisplayRectangle(col,row,false);
+  int leftOff=LeftPad(col)+2,rightOff=RightPad(col);
+  if(center){box.TextAlign=HorizontalAlignment.Center;box.Bounds=new Rectangle(rect.Left,rect.Top,rect.Width,rect.Height);}
+  else if(right){box.TextAlign=HorizontalAlignment.Right;box.Bounds=new Rectangle(rect.Left,rect.Top,Math.Max(20,rect.Width-rightOff-2),rect.Height);}
+  else{box.TextAlign=HorizontalAlignment.Left;box.Bounds=new Rectangle(rect.Left+leftOff,rect.Top,Math.Max(20,rect.Width-leftOff-rightOff),rect.Height);}
+  box.Text=text;box.Visible=true;box.BringToFront();
+  box.Focus();
+  Point sp=grid.PointToScreen(new Point(rect.Left+e.X,rect.Top+e.Y));
+  Point lp=box.PointToClient(sp);
+  lp.X=Math.Max(0,Math.Min(lp.X,box.ClientSize.Width-1));lp.Y=Math.Max(0,Math.Min(lp.Y,box.ClientSize.Height-1));
+  IntPtr lparam=(IntPtr)((lp.Y<<16)|(lp.X&0xFFFF));
+  SendMessage(box.Handle,WM_LBUTTONDOWN,(IntPtr)1,lparam); // 把按下事件交给原生 Edit，之后真实拖动的移动/抬起消息由 Edit 自己捕获处理
+ }
+ public void Hide(){
+  row=-1;col=-1;
+  try{if(box.Visible)box.Visible=false;}catch{}
+ }
+ public void Clear(){Hide();}
+ public bool Copy(){return false;} // 原生 TextBox 获得焦点时 Ctrl+C 由 ShortcutsEnabled 原生处理；未激活时走整格复制
 }
 }

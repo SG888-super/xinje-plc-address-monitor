@@ -9,6 +9,8 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using Accessibility;
+using System.Windows.Automation;
+using System.Diagnostics;
 
 // 将注释实时同步到正在运行的 XDPPro “软元件注释/使用情况”窗口。
 // 只做界面级同步；工程文件本身由主程序写入。
@@ -61,9 +63,15 @@ static class Program
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam);
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("user32.dll")] static extern IntPtr SetFocus(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern IntPtr GetFocus();
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool IsChild(IntPtr hWndParent, IntPtr hWnd);
     [DllImport("user32.dll")] static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
     [DllImport("user32.dll")] static extern int GetSystemMetrics(int nIndex);
     [DllImport("user32.dll", SetLastError = true)] static extern bool SetCursorPos(int X, int Y);
@@ -77,6 +85,73 @@ static class Program
     const uint MOUSEEVENTF_LEFTUP = 0x0004;
     const int VK_F2 = 0x71;
     const uint SWP_SHOWWINDOW = 0x0040;
+    const uint SWP_NOACTIVATE = 0x0010;
+
+    [DllImport("kernel32.dll", EntryPoint = "OpenProcess", SetLastError = true)] static extern IntPtr OpenProcessX(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll", EntryPoint = "VirtualAllocEx", SetLastError = true)] static extern IntPtr VirtualAllocExX(IntPtr h, IntPtr addr, uint size, uint type, uint protect);
+    [DllImport("kernel32.dll", EntryPoint = "WriteProcessMemory", SetLastError = true)] static extern bool WriteProcessMemoryX(IntPtr h, IntPtr addr, byte[] buf, uint size, out IntPtr written);
+    [DllImport("kernel32.dll", EntryPoint = "CreateRemoteThread", SetLastError = true)] static extern IntPtr CreateRemoteThreadX(IntPtr h, IntPtr attr, uint stack, IntPtr start, IntPtr param, uint flags, out uint tid);
+    [DllImport("kernel32.dll", EntryPoint = "WaitForSingleObject", SetLastError = true)] static extern uint WaitForSingleObjectX(IntPtr h, uint ms);
+    [DllImport("kernel32.dll", EntryPoint = "CloseHandle", SetLastError = true)] static extern bool CloseHandleX(IntPtr h);
+    [DllImport("kernel32.dll", EntryPoint = "GetModuleHandleW", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandleX(string name);
+    [DllImport("kernel32.dll", EntryPoint = "GetProcAddress", CharSet = CharSet.Ansi)] static extern IntPtr GetProcAddressX(IntPtr mod, string name);
+    [DllImport("kernel32.dll", EntryPoint = "GetExitCodeThread", SetLastError = true)] static extern bool GetExitCodeThreadX(IntPtr h, out uint code);
+    [DllImport("kernel32.dll", EntryPoint = "LoadLibraryW", CharSet = CharSet.Unicode)] static extern IntPtr LoadLibraryX(string name);
+
+    // 进程内同步：把修改写入 %TEMP%\XdpMemTask.txt，向 XDPPro 注入原生引导 DLL，
+    // 由引导 DLL 在 XDPPro 的 CLR2 默认 AppDomain 里运行 XdpMemAgent.exe，直接调用 RegResourceManager/注释控制器的写入方法。
+    static bool TryMemorySync(IntPtr main, IEnumerable<KeyValuePair<string, string>> changes, out string error)
+    {
+        error = "";
+        try
+        {
+            uint pid; GetWindowThreadProcessId(main, out pid);
+            if (pid == 0) { error = "NO_XDPPRO_PID"; return false; }
+            string tmp = Path.GetTempPath();
+            string task = Path.Combine(tmp, "XdpMemTask.txt"), result = Path.Combine(tmp, "XdpMemResult.txt");
+            try { File.Delete(result); } catch { }
+            var lines = new List<string>();
+            foreach (var kv in changes) lines.Add(kv.Key + "\t" + Convert.ToBase64String(Encoding.UTF8.GetBytes(kv.Value ?? "")));
+            if (lines.Count == 0) { error = "EMPTY_CHANGES"; return false; }
+            File.WriteAllLines(task, lines.ToArray(), new UTF8Encoding(false));
+            string dll = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "XdpMemBootstrap3.dll");
+            if (!File.Exists(dll)) { error = "NO_MEM_BOOTSTRAP"; return false; }
+            IntPtr hp = OpenProcessX(0x1F0FFF, false, (int)pid);
+            if (hp == IntPtr.Zero) { error = "OpenProcess:" + Marshal.GetLastWin32Error(); return false; }
+            byte[] pathBytes = Encoding.Unicode.GetBytes(dll + "\0");
+            IntPtr mem = VirtualAllocExX(hp, IntPtr.Zero, (uint)pathBytes.Length, 0x3000, 0x04);
+            if (mem == IntPtr.Zero) { error = "VirtualAllocEx:" + Marshal.GetLastWin32Error(); CloseHandleX(hp); return false; }
+            IntPtr written;
+            if (!WriteProcessMemoryX(hp, mem, pathBytes, (uint)pathBytes.Length, out written)) { error = "WriteProcessMemory:" + Marshal.GetLastWin32Error(); CloseHandleX(hp); return false; }
+            IntPtr k32 = GetModuleHandleX("kernel32.dll");
+            IntPtr load = GetProcAddressX(k32, "LoadLibraryW");
+            uint tid; IntPtr th = CreateRemoteThreadX(hp, IntPtr.Zero, 0, load, mem, 0, out tid);
+            if (th == IntPtr.Zero) { error = "CreateRemoteThread:" + Marshal.GetLastWin32Error(); CloseHandleX(hp); return false; }
+            WaitForSingleObjectX(th, 3000);
+            uint remoteBase; GetExitCodeThreadX(th, out remoteBase); CloseHandleX(th);
+            IntPtr localBase = LoadLibraryX(dll);
+            IntPtr localRun = GetProcAddressX(localBase, "RunWorker");
+            if (remoteBase == 0 || localBase == IntPtr.Zero || localRun == IntPtr.Zero) { error = "BOOTSTRAP_EXPORT_FAIL"; CloseHandleX(hp); return false; }
+            long rva = (long)localRun - (long)localBase;
+            IntPtr remoteRun = (IntPtr)((long)(uint)remoteBase + rva);
+            uint tid2; IntPtr th2 = CreateRemoteThreadX(hp, IntPtr.Zero, 0, remoteRun, IntPtr.Zero, 0, out tid2);
+            if (th2 == IntPtr.Zero) { error = "CreateRemoteThreadWorker:" + Marshal.GetLastWin32Error(); CloseHandleX(hp); return false; }
+            WaitForSingleObjectX(th2, 3000); CloseHandleX(th2); CloseHandleX(hp);
+            for (int i = 0; i < 100; i++)
+            {
+                if (File.Exists(result))
+                {
+                    string r = File.ReadAllText(result, Encoding.UTF8).Trim();
+                    if (r.StartsWith("OK")) { try { File.Delete(task); File.Delete(result); } catch { } LogSync("MEMORY OK " + r); return true; }
+                    error = r; LogSync("MEMORY FAIL " + r); return false;
+                }
+                Thread.Sleep(80);
+            }
+            error = "MEM_TIMEOUT";
+            return false;
+        }
+        catch (Exception ex) { error = ex.Message; return false; }
+    }
 
     static int Main(string[] args)
     {
@@ -106,23 +181,67 @@ static class Program
         string value;
         try { value = File.Exists(valueFile) ? File.ReadAllText(valueFile, Encoding.UTF8) : ""; }
         catch (Exception ex) { Console.WriteLine("READ_VALUE_FAILED: " + ex.Message); return 6; }
+        string memErr;
+        var memChanges = new List<KeyValuePair<string, string>>();
+        memChanges.Add(new KeyValuePair<string, string>(address, value));
+        if (TryMemorySync(main, memChanges, out memErr)) { Console.WriteLine("OK"); return 0; }
+        Console.WriteLine("MEM_SYNC_FAILED: " + memErr);
+        return 5;
         IntPtr comment = FindCommentWindow(main, project);
-        // 优先完全后台：注释窗口即使停在屏幕外/非激活，也直接走 MSAA 修改，不切页签、不抢前台、不显示任何窗口。
+        LogSync("START " + address + " comment=" + comment + " visible=" + (comment != IntPtr.Zero && IsWindowVisible(comment)) + " onscreen=" + (comment != IntPtr.Zero && IsOnScreen(comment)));
+        // 安全模式：绝不再移动/最小化/重排 XDPPro 的 MDI 子窗口（那会破坏梯形图文档的布局尺寸）。
+        // 只有注释窗口当前确实打开可见时才做 MSAA 编辑；否则什么都不碰，直接返回让用户知道要先打开注释页。
+        if (comment == IntPtr.Zero || !IsWindowVisible(comment) || IsIconic(comment))
+        {
+            Console.WriteLine("COMMENT_NOT_OPEN");
+            return 4;
+        }
+        string safeErr;
+        if (TrySetCommentByMsaa(main, comment, address, value, out safeErr))
+        {
+            Console.WriteLine("OK");
+            return 0;
+        }
+        Console.WriteLine("SYNC_FAILED: " + safeErr);
+        return 5;
+        // 后台实时：只要注释窗口还存在于 XDPPro 内部（哪怕已最小化到 MDI 子窗口），就直接对它的 DataGridView 走 MSAA。
+        // 若注释窗口当前展开在前台，先自动最小化并露出梯形图；窗口不销毁，后续每次编辑都能后台即时写入。
         if (comment != IntPtr.Zero)
         {
+            if (IsIconic(comment)) { ShowWindow(comment, 4); Thread.Sleep(100); } // SW_SHOWNOACTIVATE 恢复但不激活
+            IntPtr behindDoc = IntPtr.Zero; RECT behindRect = new RECT();
+            bool behind = ShowCommentBehind(main, comment, out behindDoc, out behindRect);
+            LogSync("covered attempt behind=" + behind + " iconic=" + IsIconic(comment) + " visible=" + IsWindowVisible(comment));
             string hiddenError;
-            if (TrySetCommentByMsaa(main, comment, address, value, out hiddenError))
+            bool ok = TrySetCommentByMsaa(main, comment, address, value, out hiddenError);
+            LogSync("covered MSAA result=" + ok + (ok ? "" : " err=" + hiddenError));
+            if (ok)
             {
+                MinimizeCommentKeepAlive(main, comment);
                 Console.WriteLine("OK");
                 return 0;
             }
+            if (!IsIconic(comment)) MinimizeCommentKeepAlive(main, comment);
         }
         bool wasVisible = comment != IntPtr.Zero && IsOnScreen(comment);
         RECT prevDocRect = new RECT();
         IntPtr prevDoc = wasVisible ? IntPtr.Zero : FindVisibleEditor(main, comment, out prevDocRect);
+        string uiaPrevTab = "", uiaOpenedTab = "";
+        if (false && !wasVisible)
+        {
+            // 注释窗口被 XDPPro 销毁时，用 UIA 按名称选中“软元件注释”页签把窗口创建出来（不再靠截屏找页签像素/鼠标点）。
+            if (UiaOpenCommentTab(main, out uiaPrevTab, out uiaOpenedTab))
+            {
+                LogSync("UIA opened tab=" + uiaOpenedTab + " prev=" + uiaPrevTab);
+                for (int i = 0; i < 20; i++) { Thread.Sleep(100); comment = FindCommentWindow(main, project); if (comment != IntPtr.Zero && IsOnScreen(comment)) break; }
+            }
+            else LogSync("UIA open comment tab failed");
+        }
         string visError;
+        if (comment != IntPtr.Zero && IsIconic(comment)) { ShowWindow(comment, 9); Thread.Sleep(200); }
         if (!EnsureCommentVisible(main, ref comment, out visError))
         {
+            LogSync("EnsureCommentVisible failed: " + visError);
             Console.WriteLine(string.IsNullOrEmpty(visError) ? "NO_COMMENT_WINDOW" : visError);
             return comment == IntPtr.Zero ? 3 : 4;
         }
@@ -136,8 +255,20 @@ static class Program
                 changedForeground = GetForegroundWindow() == main;
             }
             string error;
+            if (false && comment != IntPtr.Zero)
+            {
+                string uiaError;
+                if (TrySetCommentByUia(main, comment, address, value, out uiaError))
+                {
+                    LogSync("UIA edit OK");
+                    Console.WriteLine("OK");
+                    return 0;
+                }
+                LogSync("UIA edit failed: " + uiaError);
+            }
             if (!TrySetComment(main, comment, address, value, out error))
             {
+                LogSync("fallback sync failed: " + error);
                 Console.WriteLine(error);
                 return 5;
             }
@@ -146,6 +277,7 @@ static class Program
         }
         finally
         {
+            if (uiaOpenedTab.Length > 0) { UiaReturnToTab(main, uiaPrevTab); Thread.Sleep(200); }
             // 如果注释窗口是助手临时摆出来的，同步完切回原来的梯形图文档，不要求用户一直盯着注释页签。
             if (!wasVisible && prevDoc != IntPtr.Zero && IsWindow(prevDoc))
             {
@@ -180,22 +312,59 @@ static class Program
         }
         catch (Exception ex) { Console.WriteLine("READ_BATCH_FAILED: " + ex.Message); return 6; }
         if (entries.Count == 0) { Console.WriteLine("EMPTY_BATCH"); return 6; }
+        string memErr;
+        if (TryMemorySync(main, entries, out memErr)) { Console.WriteLine("OK " + entries.Count); return 0; }
+        Console.WriteLine("MEM_SYNC_FAILED: " + memErr);
+        return 5;
         IntPtr comment = FindCommentWindow(main, project);
+        LogSync("BATCH START n=" + entries.Count + " comment=" + comment + " iconic=" + (comment != IntPtr.Zero && IsIconic(comment)));
+        if (comment == IntPtr.Zero || !IsWindowVisible(comment) || IsIconic(comment))
+        {
+            Console.WriteLine("COMMENT_NOT_OPEN");
+            return 4;
+        }
+        {
+            var safeErrors = new List<string>();
+            foreach (var kv in entries)
+            {
+                string safeErr;
+                if (!TrySetCommentByMsaa(main, comment, kv.Key, kv.Value, out safeErr)) safeErrors.Add(kv.Key + ":" + safeErr);
+            }
+            if (safeErrors.Count == 0) { Console.WriteLine("OK " + entries.Count); return 0; }
+            Console.WriteLine("SYNC_FAILED: " + string.Join("; ", safeErrors.ToArray()));
+            return 5;
+        }
         if (comment != IntPtr.Zero)
         {
+            if (IsIconic(comment)) { ShowWindow(comment, 4); Thread.Sleep(100); }
+            IntPtr behindDoc = IntPtr.Zero; RECT behindRect = new RECT();
+            bool behind = ShowCommentBehind(main, comment, out behindDoc, out behindRect);
+            LogSync("BATCH covered attempt behind=" + behind + " iconic=" + IsIconic(comment));
             var remain = new List<KeyValuePair<string, string>>();
             foreach (var kv in entries)
             {
                 string hiddenError;
-                if (!TrySetCommentByMsaa(main, comment, kv.Key, kv.Value, out hiddenError)) remain.Add(kv);
+                if (!TrySetCommentByMsaa(main, comment, kv.Key, kv.Value, out hiddenError)) { LogSync("BATCH MSAA fail " + kv.Key + ": " + hiddenError); remain.Add(kv); }
             }
-            if (remain.Count == 0) { Console.WriteLine("OK " + entries.Count); return 0; }
+            if (remain.Count == 0) { MinimizeCommentKeepAlive(main, comment); Console.WriteLine("OK " + entries.Count); return 0; }
+            if (!IsIconic(comment)) MinimizeCommentKeepAlive(main, comment);
             entries = remain;
         }
         bool wasVisible = comment != IntPtr.Zero && IsOnScreen(comment);
         RECT prevDocRect = new RECT();
         IntPtr prevDoc = wasVisible ? IntPtr.Zero : FindVisibleEditor(main, comment, out prevDocRect);
+        string uiaPrevTab = "", uiaOpenedTab = "";
+        if (false && !wasVisible)
+        {
+            if (UiaOpenCommentTab(main, out uiaPrevTab, out uiaOpenedTab))
+            {
+                LogSync("BATCH UIA opened tab=" + uiaOpenedTab + " prev=" + uiaPrevTab);
+                for (int i = 0; i < 20; i++) { Thread.Sleep(100); comment = FindCommentWindow(main, project); if (comment != IntPtr.Zero && IsOnScreen(comment)) break; }
+            }
+            else LogSync("BATCH UIA open comment tab failed");
+        }
         string visError;
+        if (comment != IntPtr.Zero && IsIconic(comment)) { ShowWindow(comment, 9); Thread.Sleep(200); }
         if (!EnsureCommentVisible(main, ref comment, out visError))
         {
             Console.WriteLine(string.IsNullOrEmpty(visError) ? "NO_COMMENT_WINDOW" : visError);
@@ -214,6 +383,8 @@ static class Program
             foreach (var kv in entries)
             {
                 string error;
+                string uiaError;
+                if (false && TrySetCommentByUia(main, comment, kv.Key, kv.Value, out uiaError)) continue;
                 if (!TrySetComment(main, comment, kv.Key, kv.Value, out error)) errors.Add(kv.Key + ":" + error);
             }
             if (errors.Count == 0) { Console.WriteLine("OK " + entries.Count); return 0; }
@@ -223,6 +394,7 @@ static class Program
         catch (Exception ex) { Console.WriteLine("BATCH_FAILED: " + ex.Message); return 5; }
         finally
         {
+            if (uiaOpenedTab.Length > 0) { UiaReturnToTab(main, uiaPrevTab); Thread.Sleep(200); }
             if (!wasVisible && prevDoc != IntPtr.Zero && IsWindow(prevDoc))
             {
                 SetWindowPos(prevDoc, IntPtr.Zero, prevDocRect.Left, prevDocRect.Top, prevDocRect.Right - prevDocRect.Left, prevDocRect.Bottom - prevDocRect.Top, SWP_SHOWWINDOW);
@@ -255,6 +427,65 @@ static class Program
         if (targetThread != 0) AttachThreadInput(cur, targetThread, false);
         if (fgThread != 0) AttachThreadInput(cur, fgThread, false);
         Thread.Sleep(150);
+    }
+
+    static void LogSync(string s)
+    {
+        try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "XdpCommentSync.log"), DateTime.Now.ToString("HH:mm:ss.fff") + " " + s + "\r\n", Encoding.UTF8); }
+        catch { }
+    }
+    // 跨进程 SendMessage 没有超时：目标窗口最小化/挂起时会把助手永久卡住（App 端表现为“实时同步超时”）。
+    // 全部改成带超时的 SendMessageTimeout(SMTO_ABORTIFHUNG)，目标不响应就快速失败走回退路径。
+    static bool SendTextSafe(IntPtr h, string text)
+    {
+        if (h == IntPtr.Zero) return false;
+        IntPtr res;
+        IntPtr ok = SendMessageTimeout(h, WM_SETTEXT, IntPtr.Zero, text ?? "", 0x0002, 1500, out res);
+        return ok != IntPtr.Zero;
+    }
+    static void SendClickSafe(IntPtr h, int x, int y)
+    {
+        if (h == IntPtr.Zero) return;
+        IntPtr lp = (IntPtr)((y << 16) | (x & 0xFFFF)); IntPtr res;
+        SendMessageTimeout(h, WM_LBUTTONDOWN, new IntPtr(1), lp, 0x0002, 900, out res);
+        SendMessageTimeout(h, WM_LBUTTONUP, IntPtr.Zero, lp, 0x0002, 900, out res);
+    }
+
+    // 不激活顶层窗口，只把键盘焦点设到目标控件（例如被梯形图盖住的注释 DataGridView）。
+    // DataGridView.BeginEdit / 默认“编辑”动作要求控件拥有焦点；没有焦点时它可能什么都不做或提交失败。
+    static bool FocusControl(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return false;
+        uint pid; uint target = GetWindowThreadProcessId(hwnd, out pid); uint cur = GetCurrentThreadId();
+        bool attached = false;
+        try
+        {
+            if (target != 0 && target != cur) attached = AttachThreadInput(cur, target, true);
+            SetFocus(hwnd);
+            Thread.Sleep(80);
+            return GetFocus() == hwnd;
+        }
+        catch { return false; }
+        finally { if (attached) { try { AttachThreadInput(cur, target, false); } catch { } } }
+    }
+
+    // 把已经打开的“软元件注释”窗口最小化到 XDPPro 内部的 MDI 子窗口状态并保持存活；
+    // 梯形图窗口仍在前面，用户看不到注释页面，但这个窗口/DataGridView 没有被销毁，后台 MSAA 可以继续实时写入。
+    static bool MinimizeCommentKeepAlive(IntPtr main, IntPtr comment)
+    {
+        if (comment == IntPtr.Zero || !IsWindow(comment)) return false;
+        if (IsIconic(comment)) return true;
+        IntPtr prevDoc; RECT rect;
+        prevDoc = FindVisibleEditor(main, comment, out rect);
+        ShowWindow(comment, 7); // SW_SHOWMINNOACTIVE：最小化但不激活，不抢用户焦点
+        Thread.Sleep(120);
+        if (prevDoc != IntPtr.Zero && IsWindow(prevDoc))
+        {
+            SetWindowPos(prevDoc, IntPtr.Zero, rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        }
+        for (int i = 0; i < 10; i++) { Thread.Sleep(50); if (IsIconic(comment)) break; }
+        LogSync("MinimizeCommentKeepAlive iconic=" + IsIconic(comment));
+        return IsIconic(comment);
     }
 
     static string TextOf(IntPtr h)
@@ -300,7 +531,7 @@ static class Program
 
     static bool IsOnScreen(IntPtr h)
     {
-        if (!IsWindow(h)) return false;
+        if (!IsWindow(h) || !IsWindowVisible(h)) return false;
         RECT r = RectOf(h);
         if (r.Right - r.Left < 80 || r.Bottom - r.Top < 80) return false;
         int vl = GetSystemMetrics(76), vt = GetSystemMetrics(77), vw = GetSystemMetrics(78), vh = GetSystemMetrics(79);
@@ -313,13 +544,18 @@ static class Program
     static IntPtr FindCommentWindow(IntPtr main, string project)
     {
         IntPtr fallback = IntPtr.Zero;
+        IntPtr hiddenFallback = IntPtr.Zero;
         foreach (var h in Descendants(main))
         {
-            if (!IsWindowVisible(h)) continue;
             string t = TextOf(h);
             if (t.IndexOf("软元件注释", StringComparison.OrdinalIgnoreCase) < 0) continue;
-            if (IsOnScreen(h)) return h;
-            if (fallback == IntPtr.Zero) fallback = h;
+            RECT rr = RectOf(h);
+            bool big = rr.Right - rr.Left >= 300 && rr.Bottom - rr.Top >= 200;
+            if (IsWindowVisible(h) && IsOnScreen(h)) return h;
+            if (IsWindowVisible(h) && big && fallback == IntPtr.Zero) fallback = h;
+            // 注释页签不是当前激活页时，XDPPro 会把注释 MDI 子窗口隐藏（IsWindowVisible=false）。
+            // 旧代码直接跳过隐藏窗口，导致后台 MSAA 根本找不到注释表；这里记录隐藏的大窗口供后台静默同步使用。
+            if (hiddenFallback == IntPtr.Zero && (big || ClassOf(h).StartsWith("WindowsForms10.Window", StringComparison.OrdinalIgnoreCase))) hiddenFallback = h;
         }
         // 浮动停靠的注释窗口是同进程的顶层窗口，也要查找。
         uint pid;
@@ -337,7 +573,7 @@ static class Program
             if (fallback == IntPtr.Zero) fallback = h;
             return true;
         }, IntPtr.Zero);
-        return floating != IntPtr.Zero ? floating : fallback;
+        return floating != IntPtr.Zero ? floating : (fallback != IntPtr.Zero ? fallback : hiddenFallback);
     }
 
     // 文档页签条：位于当前激活的梯形图文档子窗口正上方，左右边界与文档窗口一致。
@@ -437,6 +673,33 @@ static class Program
     // 注释页签未激活时，XDPPro 的注释窗口是停在屏幕左侧外面的 MDI 子窗口。
     // 直接把该子窗口 SetWindowPos 到当前梯形图文档所在区域并置顶（XDPPro 会同步切换页签高亮），
     // 成功后注释窗口就真正显示在屏幕上，可以直接“所见即所得”地同步。
+    // 后台静默显示：把隐藏/最小化的注释窗口放到当前梯形图窗口正下方（同一位置、不激活），
+    // 这样注释 DataGridView 的窗口树和句柄对 MSAA 来说处于可见状态，可以正常编辑；
+    // 但梯形图窗口始终盖在它上面，用户看到的页面不会切换，鼠标也不会被抢。
+    static bool ShowCommentBehind(IntPtr main, IntPtr comment, out IntPtr prevDoc, out RECT prevRect)
+    {
+        prevDoc = FindVisibleEditor(main, comment, out prevRect);
+        if (prevDoc == IntPtr.Zero || !IsWindow(comment)) return false;
+        int w = prevRect.Right - prevRect.Left, h = prevRect.Bottom - prevRect.Top;
+        if (w < 300 || h < 200) return false;
+        SetWindowPos(comment, prevDoc, prevRect.Left, prevRect.Top, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        SetWindowPos(prevDoc, IntPtr.Zero, prevRect.Left, prevRect.Top, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        for (int i = 0; i < 12; i++) { Thread.Sleep(60); if (IsWindowVisible(comment)) break; }
+        return IsWindowVisible(comment);
+    }
+    static void RestoreAfterBehind(IntPtr comment, IntPtr prevDoc, RECT prevRect)
+    {
+        try { if (IsWindowVisible(comment)) ShowWindow(comment, 0); } catch { }
+        try
+        {
+            if (prevDoc != IntPtr.Zero && IsWindow(prevDoc))
+            {
+                SetWindowPos(prevDoc, IntPtr.Zero, prevRect.Left, prevRect.Top, prevRect.Right - prevRect.Left, prevRect.Bottom - prevRect.Top, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+                FocusControl(prevDoc);
+            }
+        }
+        catch { }
+    }
     static bool EnsureCommentVisible(IntPtr main, ref IntPtr comment, out string error)
     {
         error = "";
@@ -543,7 +806,7 @@ static class Program
         int bestTop = int.MaxValue;
         foreach (var h in Descendants(comment))
         {
-            if (!IsWindowVisible(h)) continue;
+            if (!IsWindowVisible(h) && !IsIconic(comment)) continue;
             if (ClassOf(h).IndexOf("COMBOBOX", StringComparison.OrdinalIgnoreCase) < 0) continue;
             if (!IsTopStrip(h, cr)) continue;
             RECT r = RectOf(h);
@@ -572,9 +835,157 @@ static class Program
         RECT r = RectOf(h);
         POINT p = new POINT { X = (r.Left + r.Right) / 2, Y = (r.Top + r.Bottom) / 2 };
         ScreenToClient(h, ref p);
-        IntPtr lp = MakeLParam(p.X, p.Y);
-        SendMessage(h, WM_LBUTTONDOWN, new IntPtr(1), lp);
-        SendMessage(h, WM_LBUTTONUP, IntPtr.Zero, lp);
+        SendClickSafe(h, p.X, p.Y);
+    }
+
+    // ===== UI Automation（不依赖屏幕坐标）=====
+    static AutomationElement UiaFromHandle(IntPtr h)
+    {
+        try { return h == IntPtr.Zero ? null : AutomationElement.FromHandle(h); }
+        catch { return null; }
+    }
+    static List<AutomationElement> UiaTabCandidates(IntPtr main)
+    {
+        var list = new List<AutomationElement>();
+        try
+        {
+            AutomationElement mainEl = UiaFromHandle(main);
+            if (mainEl == null) return list;
+            Condition cond = new OrCondition(
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.DataItem),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TreeItem));
+            AutomationElementCollection all = mainEl.FindAll(TreeScope.Descendants, cond);
+            foreach (AutomationElement el in all) list.Add(el);
+        }
+        catch { }
+        return list;
+    }
+    static bool UiaActivateTab(AutomationElement el)
+    {
+        if (el == null) return false;
+        object p;
+        try { if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out p)) { ((SelectionItemPattern)p).Select(); return true; } } catch { }
+        try { if (el.TryGetCurrentPattern(InvokePattern.Pattern, out p)) { ((InvokePattern)p).Invoke(); return true; } } catch { }
+        return false;
+    }
+    static string UiaFindSelectedTab(IntPtr main)
+    {
+        foreach (AutomationElement el in UiaTabCandidates(main))
+        {
+            try
+            {
+                object p;
+                if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out p) && ((SelectionItemPattern)p).Current.IsSelected) return el.Current.Name ?? "";
+            }
+            catch { }
+        }
+        return "";
+    }
+    static string UiaSelectTab(IntPtr main, string nameContains, bool exact)
+    {
+        foreach (AutomationElement el in UiaTabCandidates(main))
+        {
+            try
+            {
+                string n = el.Current.Name ?? "";
+                if (n.Length == 0) continue;
+                bool match = exact ? string.Equals(n, nameContains, StringComparison.OrdinalIgnoreCase) : n.IndexOf(nameContains, StringComparison.OrdinalIgnoreCase) >= 0;
+                if (!match) continue;
+                if (UiaActivateTab(el)) return n;
+            }
+            catch { }
+        }
+        return "";
+    }
+    // 用 UIA 按名称找到并切换文档页签，不再用屏幕像素/鼠标点页签，窗口大小/分辨率/是否满屏都不影响。
+    static bool UiaOpenCommentTab(IntPtr main, out string prevTab, out string openedTab)
+    {
+        prevTab = ""; openedTab = "";
+        try
+        {
+            prevTab = UiaFindSelectedTab(main);
+            openedTab = UiaSelectTab(main, "软元件注释", false);
+            return openedTab.Length > 0;
+        }
+        catch { return false; }
+    }
+    static void UiaReturnToTab(IntPtr main, string prevTab)
+    {
+        if (string.IsNullOrEmpty(prevTab)) return;
+        string got = UiaSelectTab(main, prevTab, true);
+        if (got.Length == 0) UiaSelectTab(main, "梯形图", false);
+    }
+
+    // 首选 UIA：SetFocus + GridPattern/SelectionItemPattern 选行 + 单元格默认动作进入编辑，然后消息写入并读回校验。
+    // 若当前 XDPPro/WinForms 版本没有暴露对应 UIA Pattern，会自动尝试下面的 MSAA 路径。
+    static bool TrySetCommentByUia(IntPtr main, IntPtr comment, string address, string value, out string error)
+    {
+        error = "";
+        IntPtr gridHwnd = FindCommentGrid(comment);
+        if (gridHwnd == IntPtr.Zero) { error = "UIA_NO_GRID"; return false; }
+        AutomationElement gridEl = UiaFromHandle(gridHwnd);
+        if (gridEl == null) { error = "UIA_NO_GRID_EL"; return false; }
+        try { gridEl.SetFocus(); Thread.Sleep(100); } catch { }
+        int row = -1;
+        var dm = Regex.Match(address ?? "", @"^D(\d+)$", RegexOptions.IgnoreCase);
+        if (dm.Success) { int n; if (int.TryParse(dm.Groups[1].Value, out n)) row = n; }
+        else { TrySearchAddress(comment, address); IAccessible gacc = GetAccessible(gridHwnd); if (gacc != null) row = ReadGridSelectedRow(gacc); }
+        if (row < 0) { error = "UIA_NO_ROW_INDEX"; return false; }
+        AutomationElement rowEl = null;
+        object pat;
+        if (gridEl.TryGetCurrentPattern(GridPattern.Pattern, out pat))
+        {
+            try { rowEl = ((GridPattern)pat).GetItem(row, 0); } catch { }
+        }
+        if (rowEl == null)
+        {
+            try
+            {
+                var rows = gridEl.FindAll(TreeScope.Children, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.DataItem));
+                if (row < rows.Count) rowEl = rows[row];
+                if (rowEl == null) { rows = gridEl.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.DataItem)); if (row < rows.Count) rowEl = rows[row]; }
+            }
+            catch { }
+        }
+        if (rowEl == null) { error = "UIA_NO_ROW_EL"; return false; }
+        object sp;
+        if (!rowEl.TryGetCurrentPattern(SelectionItemPattern.Pattern, out sp)) { error = "UIA_ROW_NO_SELECTION_PATTERN"; return false; }
+        try { ((SelectionItemPattern)sp).Select(); } catch (Exception ex) { error = "UIA_ROW_SELECT:" + ex.Message; return false; }
+        Thread.Sleep(120);
+        AutomationElement cellEl = null;
+        try
+        {
+            var kids = rowEl.FindAll(TreeScope.Children, Condition.TrueCondition);
+            foreach (AutomationElement k in kids) { try { if ((k.Current.Name ?? "").IndexOf("注释", StringComparison.OrdinalIgnoreCase) >= 0) { cellEl = k; break; } } catch { } }
+            if (cellEl == null && gridEl.TryGetCurrentPattern(GridPattern.Pattern, out pat)) { try { cellEl = ((GridPattern)pat).GetItem(row, 1); } catch { } }
+        }
+        catch { }
+        if (cellEl == null) { error = "UIA_NO_CELL_EL"; return false; }
+        bool acted = false;
+        object cp;
+        try { if (cellEl.TryGetCurrentPattern(InvokePattern.Pattern, out cp)) { ((InvokePattern)cp).Invoke(); acted = true; } } catch { }
+        if (!acted) { error = "UIA_NO_CELL_ACTION"; return false; }
+        IntPtr editor = IntPtr.Zero;
+        for (int i = 0; i < 14; i++) { Thread.Sleep(55); editor = FindAnyCellEditor(main, comment); if (editor != IntPtr.Zero) break; }
+        if (editor == IntPtr.Zero) { error = "UIA_NO_EDITOR"; return false; }
+        SendTextSafe(editor, value);
+        Thread.Sleep(120);
+        PostMessage(editor, WM_KEYDOWN, new IntPtr(VK_RETURN), new IntPtr(1));
+        Thread.Sleep(40);
+        PostMessage(editor, WM_KEYUP, new IntPtr(VK_RETURN), new IntPtr(unchecked((int)0xC0000001)));
+        IAccessible gacc2 = GetAccessible(gridHwnd); IAccessible rowAcc = null;
+        try { rowAcc = gacc2 == null ? null : gacc2.get_accChild((object)(row + 2)) as IAccessible; } catch { }
+        for (int i = 0; i < 10; i++)
+        {
+            Thread.Sleep(60);
+            try { if (rowAcc != null && ((rowAcc.get_accValue(0) ?? "").Trim() == (value ?? "").Trim())) return true; } catch { }
+        }
+        error = "UIA_VERIFY_NOT_COMMITTED";
+        return false;
     }
 
     static IAccessible GetAccessible(IntPtr h)
@@ -633,7 +1044,7 @@ static class Program
             Click(combo); Thread.Sleep(120);
             IntPtr edit = FindSearchEdit(comment);
             if (edit == IntPtr.Zero) return;
-            SendMessage(edit, WM_SETTEXT, IntPtr.Zero, address);
+            SendTextSafe(edit, address);
             Thread.Sleep(90);
             PostMessage(edit, WM_KEYDOWN, new IntPtr(VK_RETURN), new IntPtr(0x001C0001));
             Thread.Sleep(40);
@@ -645,14 +1056,12 @@ static class Program
 
     static IntPtr FindAnyCellEditor(IntPtr main, IntPtr comment)
     {
-        RECT cr = RectOf(comment);
-        foreach (var h in Descendants(main))
+        foreach (var h in Descendants(comment))
         {
-            if (!IsWindowVisible(h)) continue;
+            if (!IsChild(comment, h)) continue;
             if (ClassOf(h).IndexOf("EDIT", StringComparison.OrdinalIgnoreCase) < 0) continue;
             RECT r = RectOf(h);
             if (r.Right - r.Left < 200) continue;
-            if (r.Left < cr.Left - 20 || r.Right > cr.Right + 20 || r.Top < cr.Top || r.Bottom > cr.Bottom) continue;
             return h;
         }
         return IntPtr.Zero;
@@ -664,16 +1073,25 @@ static class Program
     {
         error = "";
         IntPtr gridHwnd = FindCommentGrid(comment);
+        LogSync("MSAA step grid=" + gridHwnd + " iconic=" + IsIconic(comment));
         if (gridHwnd == IntPtr.Zero) { error = "MSAA_NO_GRID"; return false; }
         IAccessible grid = GetAccessible(gridHwnd);
         if (grid == null) { error = "MSAA_NO_GRID_ACC"; return false; }
-        TrySearchAddress(comment, address);
-        int row = ReadGridSelectedRow(grid);
-        // D 区行号与地址号一致（D0 是行0）；搜索失败或焦点对象不是行时用这个确定性映射兜底。
+        FocusControl(gridHwnd);
+        LogSync("MSAA step focused grid");
+        int row = -1;
+        // D 区行号与地址号一致（D0 是行0），直接用 MSAA 行对象；绝对不要去点搜索框：
+        // 搜索框聚焦会触发 XDPPro 的 DataGridView.Validate/EndEdit，注释窗口未真正激活时它的 DG_CellEndEdit 会抛 NullReferenceException。
         var dm = Regex.Match(address ?? "", @"^D(\d+)$", RegexOptions.IgnoreCase);
         if (dm.Success)
         {
             int n; if (int.TryParse(dm.Groups[1].Value, out n)) row = n;
+        }
+        else
+        {
+            TrySearchAddress(comment, address);
+            LogSync("MSAA step search done");
+            row = ReadGridSelectedRow(grid);
         }
         if (row < 0) { error = "MSAA_NO_ROW"; return false; }
         IAccessible rowAcc = null;
@@ -681,17 +1099,40 @@ static class Program
         if (rowAcc == null) { error = "MSAA_ROW_NULL"; return false; }
         try { rowAcc.accSelect(3, (object)1); } catch (Exception ex) { error = "MSAA_SELECT:" + ex.Message; return false; }
         Thread.Sleep(120);
+        LogSync("MSAA step selected row=" + row);
         try { rowAcc.accDoDefaultAction((object)2); } catch (Exception ex) { error = "MSAA_EDIT:" + ex.Message; return false; }
+        LogSync("MSAA step default action done");
         IntPtr editor = IntPtr.Zero;
         for (int i = 0; i < 30; i++) { Thread.Sleep(80); editor = FindAnyCellEditor(main, comment); if (editor != IntPtr.Zero) break; }
         if (editor == IntPtr.Zero) { error = "MSAA_NO_EDITOR"; return false; }
-        SendMessage(editor, WM_SETTEXT, IntPtr.Zero, value);
+        LogSync("MSAA step editor=" + editor);
+        SendTextSafe(editor, value);
         Thread.Sleep(120);
         PostMessage(editor, WM_KEYDOWN, new IntPtr(VK_RETURN), new IntPtr(1));
         Thread.Sleep(40);
         PostMessage(editor, WM_KEYUP, new IntPtr(VK_RETURN), new IntPtr(unchecked((int)0xC0000001)));
-        Thread.Sleep(450);
-        return true;
+        // 关键：必须读回该行注释值确认已经提交。窗口在后台/隐藏时 BeginEdit 可能只打开了编辑器但回车没有写回，
+        // 旧代码直接 return true，导致“看起来同步成功、XDPPro 里其实没变”，只能等用户切到注释页面手动操作。
+        for (int i = 0; i < 14; i++)
+        {
+            Thread.Sleep(90);
+            try
+            {
+                string cur = rowAcc.get_accValue(0) ?? "";
+                if (cur.Trim() == (value ?? "").Trim()) return true;
+            }
+            catch { }
+        }
+        error = "MSAA_VERIFY_NOT_COMMITTED";
+        try
+        {
+            PostMessage(editor, WM_KEYDOWN, new IntPtr(0x1B), new IntPtr(1));
+            Thread.Sleep(30);
+            PostMessage(editor, WM_KEYUP, new IntPtr(0x1B), new IntPtr(unchecked((int)0xC0000001)));
+            Thread.Sleep(150);
+        }
+        catch { }
+        return false;
     }
 
     static bool TrySetComment(IntPtr main, IntPtr comment, string address, string value, out string error)
@@ -736,7 +1177,7 @@ static class Program
                 Thread.Sleep(50);
             }
             if (edit == IntPtr.Zero) { error = "NO_SEARCH_EDITOR"; return false; }
-            SendMessage(edit, WM_SETTEXT, IntPtr.Zero, address);
+            SendTextSafe(edit, address);
             Thread.Sleep(150);
             KeyTap(VK_RETURN);
             Thread.Sleep(800);
@@ -765,7 +1206,7 @@ static class Program
                 if (cellEditor != IntPtr.Zero) break;
             }
             if (cellEditor == IntPtr.Zero) { error = "NO_CELL_EDITOR"; return false; }
-            SendMessage(cellEditor, WM_SETTEXT, IntPtr.Zero, value);
+            SendTextSafe(cellEditor, value);
             Thread.Sleep(150);
             KeyTap(VK_RETURN);
             Thread.Sleep(350);

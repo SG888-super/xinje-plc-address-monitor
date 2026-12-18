@@ -27,6 +27,7 @@ public class MainForm:Form {
   Dictionary<string,Label> addressSummaries=new Dictionary<string,Label>(StringComparer.OrdinalIgnoreCase);
   Dictionary<Panel,NavButton> navMap=new Dictionary<Panel,NavButton>();
   Panel gvarPanel=null; Label gvarHint=null; string selectedVarTableName=""; Timer gvarSubTimer=null;
+  Dictionary<DataGridView,CellTextSelection> textSelections=new Dictionary<DataGridView,CellTextSelection>();
   List<string> copiedComments=null; string copiedClipboardText="";
   readonly object xdpBatchLock=new object();
   readonly Dictionary<string,string> pendingXdpChanges=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
@@ -69,7 +70,7 @@ public class MainForm:Form {
   p.Visible=false;pages.Add(p);pageHost.Controls.Add(p);return p;
  }
  public MainForm(){
-  Text="信捷实时监控助手 v5.15.1 · XD5 / XDP";Width=1380;Height=880;MinimumSize=new Size(1180,720);Font=new Font("Microsoft YaHei UI",9);StartPosition=FormStartPosition.CenterScreen;BackColor=Theme.Bg;DoubleBuffered=true;
+  Text="信捷实时监控助手 v5.17.0 · XD5 / XDP";Width=1380;Height=880;MinimumSize=new Size(1180,720);Font=new Font("Microsoft YaHei UI",9);StartPosition=FormStartPosition.CenterScreen;BackColor=Theme.Bg;DoubleBuffered=true;
   SetStyle(ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint,true);
   configPath=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"settings.xml");
   try{Icon=new Icon(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"app.ico"));}catch{}
@@ -239,7 +240,11 @@ public class MainForm:Form {
   grid.ReadOnly=false;grid.SelectionMode=DataGridViewSelectionMode.CellSelect;grid.EditMode=DataGridViewEditMode.EditOnKeystrokeOrF2;
   grid.MultiSelect=true;
   var fastGrid=grid as FastGrid;
-  if(fastGrid!=null){fastGrid.CopyCommentsRequested=()=>CopyAddressComments(grid);fastGrid.PasteCommentsRequested=()=>PasteAddressComments(grid);}
+  if(fastGrid!=null){
+   var tsel=new CellTextSelection(grid,(r,c)=>GridCellText(grid,r,c));textSelections[grid]=tsel;
+   fastGrid.CopySelectedTextRequested=()=>tsel.Copy();
+   fastGrid.CopyCommentsRequested=()=>CopyAddressComments(grid);fastGrid.PasteCommentsRequested=()=>PasteAddressComments(grid);fastGrid.CopyTextRequested=()=>CopySelectedCells(grid);
+  }
   grid.VirtualMode=true;grid.Columns.Clear();
   grid.Columns.Add(new DataGridViewTextBoxColumn{Name="Address",HeaderText="地址",FillWeight=70,ReadOnly=true});
   grid.Columns.Add(new DataGridViewTextBoxColumn{Name="Status",HeaderText="状态",FillWeight=55,ReadOnly=true});
@@ -274,6 +279,7 @@ public class MainForm:Form {
   if(mode=="仅已用")view=rows.Where(r=>r.Status=="已用");
   else if(mode=="仅未使用")view=rows.Where(r=>r.Status=="可用");
   else if(mode=="仅匿名")view=rows.Where(r=>r.Status=="匿名");
+  CellTextSelection oldSel;if(textSelections.TryGetValue(grid,out oldSel))oldSel.Clear();
   var list=view.ToList();addressView[grid]=list;grid.Rows.Clear();grid.RowCount=list.Count;grid.Invalidate();var fg=grid as FastGrid;if(fg!=null)fg.UpdateScrollbar();
   if(grid.Columns.Count==4){grid.Columns[0].FillWeight=70;grid.Columns[1].FillWeight=55;grid.Columns[2].FillWeight=180;grid.Columns[3].FillWeight=260;}
   grid.ReadOnly=false;foreach(DataGridViewColumn col in grid.Columns)col.ReadOnly=col.Name!="Comment";
@@ -298,12 +304,33 @@ public class MainForm:Form {
    if(grid.CurrentCell.ColumnIndex==3)commentColumnSelected=true;
   }
   if(indexes.Count==0)return false;
-  if(indexes.Count==1&&!commentColumnSelected)return false;
+  if(!commentColumnSelected)return false; // 非注释列交给通用单元格复制（变量名/使用情况/地址/状态均可 Ctrl+C）
   var values=new List<string>();foreach(int ri in indexes)values.Add(view[ri].Comment??"");
   string text=string.Join("\r\n",values);
   try{Clipboard.SetText(text);}catch(Exception ex){MessageBox.Show(this,"复制到剪贴板失败："+ex.Message,"复制注释失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);return true;}
   copiedComments=values;copiedClipboardText=text;
   status.Text="已复制 "+values.Count+" 条地址注释；选中目标起始行后按 Ctrl+V 向下粘贴";
+  return true;
+ }
+ string GridCellText(DataGridView grid,int ri,int ci){
+  List<AddressListRow> view;
+  if(addressView.TryGetValue(grid,out view)&&ri>=0&&ri<view.Count){var row=view[ri];switch(ci){case 0:return row.Address??"";case 1:return row.Status??"";case 2:return row.Usage??"";case 3:return row.Comment??"";}}
+  try{return Convert.ToString(grid.Rows[ri].Cells[ci].Value)??"";}catch{return "";}
+ }
+ // 所有表格通用：选中一个/多个单元格后按 Ctrl+C，按行列顺序以制表符/换行复制文本（可直接粘到 Excel）。
+ bool CopySelectedCells(DataGridView grid){
+  var cells=new List<DataGridViewCell>();
+  foreach(DataGridViewCell c in grid.SelectedCells){if(c.RowIndex>=0&&c.ColumnIndex>=0)cells.Add(c);}
+  if(cells.Count==0&&grid.CurrentCell!=null&&grid.CurrentCell.RowIndex>=0&&grid.CurrentCell.ColumnIndex>=0)cells.Add(grid.CurrentCell);
+  if(cells.Count==0)return false;
+  var sorted=cells.OrderBy(c=>c.RowIndex).ThenBy(c=>c.ColumnIndex).ToList();
+  var sb=new StringBuilder();int lastRow=-1;
+  foreach(var c in sorted){
+   if(lastRow!=-1){if(c.RowIndex!=lastRow)sb.Append("\r\n");else sb.Append("\t");}
+   sb.Append(GridCellText(grid,c.RowIndex,c.ColumnIndex));lastRow=c.RowIndex;
+  }
+  try{Clipboard.SetText(sb.ToString());}catch(Exception ex){MessageBox.Show(this,"复制到剪贴板失败："+ex.Message,"复制失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);return true;}
+  try{status.Text="已复制所选单元格文字（"+sorted.Count+" 格）";}catch{}
   return true;
  }
  bool PasteAddressComments(DataGridView grid){
@@ -477,10 +504,17 @@ public class MainForm:Form {
   if(s.AnonRanges!="—")sb.Append("（").Append(s.AnonRanges).Append("）");
   return sb.ToString();
  }
- void GlobalVarPage(){var panel=new RoundedPanel{Dock=DockStyle.Fill,Padding=new Padding(16,12,16,14),Fill=Theme.Card,BorderColor=Theme.Border,Radius=18};var hint=new Label{Dock=DockStyle.Top,Height=42,Text="按工程中创建的各张变量表分别显示（鼠标移到左侧“全局变量表”上会弹出子菜单）；映射地址计入各地址表已用范围，双击行看来源。",ForeColor=Theme.Muted,BackColor=Theme.Card,Font=new Font("Microsoft YaHei UI",9f)};gvarPanel=panel;gvarHint=hint;panel.Controls.Add(gvars);panel.Controls.Add(hint);Page("全局变量表",panel);
+ void GlobalVarPage(){var panel=new RoundedPanel{Dock=DockStyle.Fill,Padding=new Padding(16,12,16,14),Fill=Theme.Card,BorderColor=Theme.Border,Radius=18};var hint=new Label{Dock=DockStyle.Top,Height=42,Text="按工程中创建的各张变量表分别显示（鼠标移到左侧“全局变量表”上会弹出子菜单）；映射地址计入各地址表已用范围，双击行看来源。",ForeColor=Theme.Muted,BackColor=Theme.Card,Font=new Font("Microsoft YaHei UI",9f)};gvarHint=hint;panel.Controls.Add(gvars);panel.Controls.Add(hint);gvarPanel=Page("全局变量表",panel);
    gvars.CellDoubleClick+=(s,e)=>{if(e.RowIndex<0)return;var row=gvars.Rows[e.RowIndex].DataBoundItem as GlobalVarRow;if(row==null)return;MessageBox.Show("变量名："+row.Name+"\r\n类型："+row.VarType+"\r\n映射地址："+row.VarMap+"\r\n占用范围："+row.Range+"\r\n注释："+row.Comment+"\r\n\r\n来源："+row.Source,"全局变量");};
+   gvars.SelectionMode=DataGridViewSelectionMode.CellSelect;gvars.MultiSelect=true;gvars.ReadOnly=true;
+   var gfg=gvars as FastGrid;if(gfg!=null){
+    var gsel=new CellTextSelection(gvars,(r,c)=>GridCellText(gvars,r,c));textSelections[gvars]=gsel;
+    gfg.CopySelectedTextRequested=()=>gsel.Copy();
+    gfg.CopyTextRequested=()=>CopySelectedCells(gvars);
+   }
  }
  void BindGlobalVars(){
+  CellTextSelection gs;if(textSelections.TryGetValue(gvars,out gs))gs.Clear();
   var tables=result.GlobalVarTables;
   var sourceVars=result.GlobalVars;string currentTable="";
   if(tables!=null&&tables.Count>0){
