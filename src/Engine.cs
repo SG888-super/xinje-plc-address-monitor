@@ -112,12 +112,34 @@ public static class Engine {
   return r.VarByName.TryGetValue(t,out gv)?gv:null;
  }
  static Access VarAccess(GlobalVar gv,bool write,string loc,string op,string token){int w=gv.Bit?1:16;return new Access{Area=gv.Area,Start=gv.Start*w,End=gv.End*w+(w-1),Write=write,Token=token,Location=loc,Op=op};}
+ // 解析数组变量的单个元素，例如“钻孔1位置组[1]”：按元素类型宽度换算为映射区间内的子区间。
+ // 元素宽度取自变量声明的元素类型（DINT[20] 的元素是 DINT，占 2 字），下标从 0 开始。
+ static Access IndexedVarAccess(Result r,string token,bool write,string loc,string op){
+  var im=Regex.Match(token??"",@"^(?<name>[^\[\]]+)\[(?<idx>\d+)\]$");
+  if(!im.Success)return null;
+  GlobalVar b;
+  if(!r.VarByName.TryGetValue(im.Groups["name"].Value.Trim(),out b)||string.IsNullOrEmpty(b.Area))return null;
+  int idx; if(!int.TryParse(im.Groups["idx"].Value,out idx)||idx<0)return null;
+  var am=Regex.Match((b.VarType??"").Trim(),@"^(?<elem>.+?)\[(?<cnt>\d+)\]$");
+  if(!am.Success||b.Bit)return null;
+  int count; if(!int.TryParse(am.Groups["cnt"].Value,out count)||count<=0)return null;
+  int ew=Math.Max(1,TypeWords(r,am.Groups["elem"].Value));
+  int total=b.End-b.Start+1;
+  if(total!=ew*count&&b.Start==b.End)total=ew*count;
+  if(idx*ew+ew>total)return null;
+  int startWord=b.Start+idx*ew,endWord=startWord+ew-1;
+  return new Access{Area=b.Area,Start=startWord*16,End=endWord*16+15,Write=write,Token=token,Location=loc,Op=op};
+ }
  static void AddAccess(Result r,string token,int words,bool bit,bool write,string loc,string op){
   if(Regex.IsMatch(token,@"^(?:K-?\d+|H(?!D\d)[0-9A-F]+|E[+-]?[\d.]+(?:E[+-]?\d+)?)$",RegexOptions.IgnoreCase))return;
   Access a;GlobalVar gv=LookupVar(r,token);
   if(gv!=null){a=VarAccess(gv,write,loc,op,token+"("+gv.Range+")");}
-  else{a=Addr(token,words,bit,write,loc,op);}
-  if(a==null){Uncertain(r,new[]{token});r.Add("未覆盖","操作数",token,loc,"符号、变址或不支持的地址形式；未推断读写范围。");return;}
+  else{a=IndexedVarAccess(r,token,write,loc,op);if(a==null)a=Addr(token,words,bit,write,loc,op);}
+  if(a==null){
+   // 同一个未映射符号（例如未映射地址的全局 BOOL 变量）可能在 OUT 指令和 FB 引脚里各出现一次，只登记一次未覆盖。
+   if(!r.Findings.Any(f=>f.Kind=="操作数"&&string.Equals(f.Address,token,StringComparison.OrdinalIgnoreCase))){Uncertain(r,new[]{token});r.Add("未覆盖","操作数",token,loc,"符号、变址或不支持的地址形式；未推断读写范围。");}
+   return;
+  }
   r.Accesses.Add(a);string area=a.Area.Split('.')[0];bool bitArea=new[]{"X","Y","M","HM","S","SM","C","T"}.Contains(area);
   int end=a.End/(bitArea||a.Area.Contains(".contact")?1:16);
   // 已移除固定型号上限的“地址越界”报警，避免把 D40000、D48044 这类真实使用地址误报为越界；
@@ -173,7 +195,7 @@ public static class Engine {
   return 1;
  }
  // 基础类型、数组、STRING 和结构体类型占用的字数（位元件按点计）。
- static bool TypeIsBit(string type){return string.Equals((type??"").Trim(),"BIT",StringComparison.OrdinalIgnoreCase);}
+ static bool TypeIsBit(string type){string t=(type??"").Trim();return string.Equals(t,"BIT",StringComparison.OrdinalIgnoreCase)||string.Equals(t,"BOOL",StringComparison.OrdinalIgnoreCase);}
  static int TypeWords(Result r,string type){return TypeWords(r,type,0);}
  static int TypeWords(Result r,string type,int depth){
   if(string.IsNullOrWhiteSpace(type)||depth>8)return 1;
@@ -533,20 +555,32 @@ public static class Engine {
    r.Add("未覆盖","通讯长度",op,loc,line+"；通讯数量不是有效常数（"+min+"~"+max+"），无法确定完整占用范围。");
    return false;
   }
-  // FB/POU 调用：按 POU 定义中的引脚类型计算直接填写寄存器的占用范围。
+  // 查找 FB/POU 定义：支持直接按名称、按 FB 实例的全局变量类型（VarType），
+  // 以及实例名带“_数字”后缀（如 计算多个频率_1 → 计算多个打孔频率 由变量类型给出；没有变量定义时去掉后缀再查）。
+  static PouDef FindPouDef(Result r,string name){
+   PouDef def=null;
+   if(r.Pous.TryGetValue(name,out def))return def;
+   GlobalVar gv;
+   if(r.AllGlobalVars.TryGetValue(name,out gv)&&!string.IsNullOrWhiteSpace(gv.VarType)){
+    if(r.Pous.TryGetValue(gv.VarType.Trim(),out def))return def;
+    string vt=Regex.Replace(gv.VarType.Trim(),@"\s*\[.*\]$","");
+    if(r.Pous.TryGetValue(vt,out def))return def;
+   }
+   var inst=Regex.Match(name,@"^(?<base>.+?)_\d+$");
+   if(inst.Success&&r.Pous.TryGetValue(inst.Groups["base"].Value,out def))return def;
+   return null;
+  }
+  // FB/POU 调用：按 POU 定义中的引脚类型计算直接填写寄存器（或全局变量、数组元素）的占用范围。
   static bool TryPouCall(Result r,string line,string loc){
    var call=Regex.Match(line,@"^\s*(?<name>[^\s(]+)\s*\((?<args>.*)\)\s*;?\s*$");
    if(!call.Success)return false;
    string name=call.Groups["name"].Value.Trim();
-   PouDef def=null;
-   if(!r.Pous.TryGetValue(name,out def)){
-    GlobalVar gv;
-    if(r.AllGlobalVars.TryGetValue(name,out gv))r.Pous.TryGetValue(gv.VarType,out def);
-   }
+   PouDef def=FindPouDef(r,name);
    if(def==null)return false;
    r.Known++;
    string args=call.Groups["args"].Value;
-   foreach(Match m in Regex.Matches(args,@"(?<n>[A-Za-z_][A-Za-z0-9_]*)\s*(?<d>:=|=>)\s*(?<a>[^|,]*)")){
+   // 引脚名允许中文/Unicode 字母（信捷库函数的引脚绝大多数是中文，如 一圈脉冲数、目标位置组、当前位置）。
+   foreach(Match m in Regex.Matches(args,@"(?<n>[\p{L}_][\p{L}\p{Nd}_]*)\s*(?<d>:=|=>)\s*(?<a>[^|,]*)")){
     string pn=m.Groups["n"].Value.Trim();
     string dir=m.Groups["d"].Value;
     string actual=m.Groups["a"].Value.Trim();

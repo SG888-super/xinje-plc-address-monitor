@@ -78,6 +78,7 @@ public class RoundedButton : Button {
  protected override void OnEnabledChanged(EventArgs e){base.OnEnabledChanged(e);Invalidate();}
  protected override void OnPaint(PaintEventArgs e){
   var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
+  if(Width<2||Height<2)return;
   var rect=new Rectangle(0,0,Width-1,Height-1);
   if(rect.Width<4||rect.Height<4)return;
   using(var path=Theme.RoundRect(rect,Radius)){
@@ -161,8 +162,12 @@ public class SidebarPanel : Panel {
   BackColor=Theme.Bg;
  }
  protected override void OnPaintBackground(PaintEventArgs e){
+  // 窗口最小化、锁屏/切换桌面或布局瞬间可能以 0 尺寸触发擦背景，LinearGradientBrush 不接受 0 宽或 0 高的矩形。
+  if(Width<=0||Height<=0)return;
   var g=e.Graphics;
-  using(var br=new LinearGradientBrush(ClientRectangle,Color.FromArgb(11,18,35),Color.FromArgb(5,9,18),90f))g.FillRectangle(br,ClientRectangle);
+  var rect=ClientRectangle;
+  if(rect.Width<=0||rect.Height<=0)return;
+  using(var br=new LinearGradientBrush(rect,Color.FromArgb(11,18,35),Color.FromArgb(5,9,18),90f))g.FillRectangle(br,rect);
   Theme.Glow(g,Width*0.32f,62,300,Theme.Alpha(Theme.Cyan,34));
   Theme.Glow(g,Width*0.9f,Height*0.78f,420,Theme.Alpha(Theme.Violet,26));
   using(var pen=new Pen(Theme.Border,1f))g.DrawLine(pen,Width-1,0,Width-1,Height);
@@ -175,8 +180,11 @@ public class HeroPanel : Panel {
   BackColor=Theme.Bg;
  }
  protected override void OnPaintBackground(PaintEventArgs e){
+  if(Width<=0||Height<=0)return;
   var g=e.Graphics;
-  using(var br=new LinearGradientBrush(ClientRectangle,Color.FromArgb(14,24,46),Color.FromArgb(8,14,27),0f))g.FillRectangle(br,ClientRectangle);
+  var rect=ClientRectangle;
+  if(rect.Width<=0||rect.Height<=0)return;
+  using(var br=new LinearGradientBrush(rect,Color.FromArgb(14,24,46),Color.FromArgb(8,14,27),0f))g.FillRectangle(br,rect);
   Theme.Glow(g,Width-130,6,420,Theme.Alpha(Theme.Cyan,46));
   Theme.Glow(g,240,Height+70,460,Theme.Alpha(Theme.Violet,36));
   using(var dot=new SolidBrush(Theme.Alpha(Color.White,12))){
@@ -369,6 +377,7 @@ public class DarkDropdown : Control {
  protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hover=false;Invalidate();}
  protected override void OnPaint(PaintEventArgs e){
   var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
+  if(Width<2||Height<2)return;
   var rect=new Rectangle(0,0,Width-1,Height-1);
   using(var path=Theme.RoundRect(rect,10f)){
    using(var br=new SolidBrush(Theme.Input))g.FillPath(br,path);

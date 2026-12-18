@@ -289,6 +289,57 @@ public static class Tests {
    Check(pr.Accesses.Any(a=>a.Area=="D"&&a.Start==1000*16&&a.End==1039*16+15&&!a.Write),"POU DINT[20] input occupies 40 words");
    Check(pr.Accesses.Any(a=>a.Area=="D"&&a.Start==2000*16&&a.End==2010*16+15&&a.Write),"POU STRING(21) output occupies 11 words");
   }
+  // ---- FB/POU 中文引脚名、实例名与数组元素实参 ----
+  var cn=new Result();
+  var fn=new PouDef{Name="伺服当前位置",Type="Function",Language="ST"};
+  fn.Params["当前脉冲数"]=new PouParam("当前脉冲数","VAR_INPUT","DINT");
+  fn.Params["单圈脉冲数"]=new PouParam("单圈脉冲数","VAR_INPUT","DINT");
+  fn.Params["单圈距离"]=new PouParam("单圈距离","VAR_INPUT","DINT");
+  fn.Params["当前位置"]=new PouParam("当前位置","VAR_OUTPUT","DINT");
+  cn.Pous.Add("伺服当前位置",fn);
+  Engine.Instructions(cn,"伺服当前位置\t(\t当前脉冲数 :=D30\t|单圈脉冲数 :=D31\t|单圈距离 :=D32\t|当前位置 =>D33\t)","test");
+  Engine.FinalizeResult(cn);
+  Check(cn.Accesses.Count(a=>a.Op.Contains("引脚"))==4,"Chinese pin names are recognized");
+  Check(cn.Accesses.Any(a=>a.Token=="D30"&&a.Area=="D"&&a.Start==30*16&&a.End==31*16+15&&!a.Write),"Chinese pin input D30 resolves as DINT");
+  Check(cn.Accesses.Any(a=>a.Token=="D33"&&a.Area=="D"&&a.Start==33*16&&a.End==34*16+15&&a.Write),"Chinese pin output D33 resolves as DINT write");
+  Check(!cn.Findings.Any(f=>f.Kind=="操作数"||f.Kind=="未知指令"),"Chinese pin call adds no uncovered findings");
+  var fb=new PouDef{Name="计算多个打孔频率",Type="FunctionBlock",Language="ST"};
+  fb.Params["一圈脉冲数"]=new PouParam("一圈脉冲数","VAR_INPUT","DINT");
+  fb.Params["RPM"]=new PouParam("RPM","VAR_INPUT","DINT[10]");
+  fb.Params["HZ"]=new PouParam("HZ","VAR_OUTPUT","DINT[10]");
+  fb.Params["index"]=new PouParam("index","VAR","INT");
+  var fbr=new Result();fbr.Pous.Add("计算多个打孔频率",fb);
+  fbr.AllGlobalVars.Add("计算多个频率_1",new GlobalVar{Name="计算多个频率_1",VarType="计算多个打孔频率"});
+  fbr.VarByName.Add("脉冲数",new GlobalVar{Name="脉冲数",VarType="DINT",Area="D",Start=200,End=201});
+  fbr.VarByName.Add("电机RPM",new GlobalVar{Name="电机RPM",VarType="DINT[10]",Area="HD",Start=100,End=119});
+  Engine.Instructions(fbr,"计算多个频率_1\t(\t一圈脉冲数 :=脉冲数\t|RPM :=电机RPM\t|HZ =>D300\t)","test");
+  Engine.FinalizeResult(fbr);
+  Check(fbr.Accesses.Any(a=>a.Op.Contains("引脚 一圈脉冲数")&&a.Area=="D"&&a.Start==200*16&&a.End==201*16+15&&!a.Write),"mixed Chinese/ASCII FB pins resolve global DINT variable");
+  Check(fbr.Accesses.Any(a=>a.Op.Contains("引脚 RPM")&&a.Area=="HD"&&a.Start==100*16&&a.End==119*16+15&&!a.Write),"FB array pin resolves mapped array variable");
+  Check(fbr.Accesses.Any(a=>a.Op.Contains("引脚 HZ")&&a.Area=="D"&&a.Start==300*16&&a.End==319*16+15&&a.Write),"Chinese FB output array pin D300 occupies D300-D319");
+  Check(!fbr.Findings.Any(f=>f.Kind=="操作数"||f.Kind=="未知指令"),"FB instance pins add no uncovered findings");
+  var bare=new Result();bare.Pous.Add("测试FB",fb);
+  Engine.Instructions(bare,"测试FB_7\t(\t一圈脉冲数 :=D10\t|RPM :=D20\t|HZ =>D40\t)","test");
+  Check(bare.Accesses.Count(a=>a.Op.Contains("引脚"))==3,"FB instance suffix _N resolves definition by base name");
+  var arr=new Result();arr.Pous.Add("伺服当前位置",fn);
+  arr.VarByName.Add("位置组",new GlobalVar{Name="位置组",VarType="DINT[4]",Area="D",Start=100,End=107});
+  Engine.Instructions(arr,"伺服当前位置\t(\t当前脉冲数 :=位置组[1]\t|单圈脉冲数 :=D1\t|单圈距离 :=D2\t|当前位置 =>D3\t)","test");
+  Engine.FinalizeResult(arr);
+  Check(arr.Accesses.Any(a=>a.Token=="位置组[1]"&&a.Area=="D"&&a.Start==102*16&&a.End==103*16+15&&!a.Write),"indexed array element pin actual resolves to its element range");
+  Check(!arr.Findings.Any(f=>f.Kind=="操作数"),"indexed array element pin actual adds no uncovered finding");
+  // ---- 绘制零尺寸防崩溃回归 ----
+  using(var zbmp=new System.Drawing.Bitmap(8,8))using(var zg=System.Drawing.Graphics.FromImage(zbmp)){
+   var zargs=new System.Windows.Forms.PaintEventArgs(zg,new System.Drawing.Rectangle(0,0,0,0));
+   var sp=new SidebarPanel();sp.Size=new System.Drawing.Size(224,0);
+   var sm=typeof(SidebarPanel).GetMethod("OnPaintBackground",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+   bool zeroOk=true;try{sm.Invoke(sp,new object[]{zargs});}catch(System.Reflection.TargetInvocationException){zeroOk=false;}
+   Check(zeroOk,"sidebar paint handles zero height without exception");
+   var hp=new HeroPanel();hp.Size=new System.Drawing.Size(0,0);
+   var hm=typeof(HeroPanel).GetMethod("OnPaintBackground",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+   zeroOk=true;try{hm.Invoke(hp,new object[]{zargs});}catch(System.Reflection.TargetInvocationException){zeroOk=false;}
+   Check(zeroOk,"hero panel paint handles zero size without exception");
+   sp.Dispose();hp.Dispose();
+  }
   Console.WriteLine("TOTAL "+count+" passed");return 0;
  }catch(Exception ex){Console.Error.WriteLine(ex.ToString());return 1;}}
 }

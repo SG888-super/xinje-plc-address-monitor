@@ -28,6 +28,8 @@ public class MainForm:Form {
   Dictionary<Panel,NavButton> navMap=new Dictionary<Panel,NavButton>();
   List<string> copiedComments=null; string copiedClipboardText="";
   readonly object xdpBatchLock=new object();
+  readonly Dictionary<string,string> pendingXdpChanges=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+  bool xdpWorkerRunning=false; string xdpPendingBaseStatus="";
  static DataGridView Grid(){
   var g=new FastGrid{Dock=DockStyle.Fill,ReadOnly=true,AllowUserToAddRows=false,AllowUserToDeleteRows=false,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,RowHeadersVisible=false,SelectionMode=DataGridViewSelectionMode.FullRowSelect,BackgroundColor=Theme.Card,BorderStyle=BorderStyle.None,GridColor=Theme.BorderSoft,EnableHeadersVisualStyles=false,AllowUserToResizeRows=false,ScrollBars=ScrollBars.Vertical};
   g.ColumnHeadersDefaultCellStyle.BackColor=Color.FromArgb(16,27,47);
@@ -66,7 +68,7 @@ public class MainForm:Form {
   p.Visible=false;pages.Add(p);pageHost.Controls.Add(p);return p;
  }
  public MainForm(){
-  Text="信捷实时监控助手 v5.10 · XD5 / XDP";Width=1380;Height=880;MinimumSize=new Size(1180,720);Font=new Font("Microsoft YaHei UI",9);StartPosition=FormStartPosition.CenterScreen;BackColor=Theme.Bg;DoubleBuffered=true;
+  Text="信捷实时监控助手 v5.14 · XD5 / XDP";Width=1380;Height=880;MinimumSize=new Size(1180,720);Font=new Font("Microsoft YaHei UI",9);StartPosition=FormStartPosition.CenterScreen;BackColor=Theme.Bg;DoubleBuffered=true;
   SetStyle(ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint,true);
   configPath=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"settings.xml");
   try{Icon=new Icon(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"app.ico"));}catch{}
@@ -141,7 +143,7 @@ public class MainForm:Form {
   var nav=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=false,BackColor=Color.Transparent,Padding=new Padding(14,2,10,4)};
   var bottom=new Panel{Dock=DockStyle.Bottom,Height=52,BackColor=Color.Transparent};
   bottom.Controls.Add(new Label{Text="●",AutoSize=true,ForeColor=Theme.Green,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8f),Location=new Point(20,17)});
-  bottom.Controls.Add(new Label{Text="v5.10  ·  本地只读分析",AutoSize=true,ForeColor=Theme.Dim,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8.4f),Location=new Point(38,15)});
+  bottom.Controls.Add(new Label{Text="v5.14  ·  本地只读分析",AutoSize=true,ForeColor=Theme.Dim,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8.4f),Location=new Point(38,15)});
   sb.Controls.Add(nav);sb.Controls.Add(brand);sb.Controls.Add(bottom);
   for(int i=0;i<pages.Count;i++){
    var tp=pages[i];
@@ -292,26 +294,51 @@ public class MainForm:Form {
   grid.Invalidate();
   string baseStatus="已粘贴 "+changes.Count+" 条地址注释并写回工程";
   if(count<values.Count)baseStatus+="（表格末尾不足，已忽略 "+(values.Count-count)+" 条）";
-  StartXdpProBatchSync(cfg.Project,changes,baseStatus);
+  QueueXdpProSync(cfg.Project,changes,baseStatus);
   return true;
  }
- void StartXdpProBatchSync(string project,IDictionary<string,string> changes,string baseStatus){
-  if(changes==null||changes.Count==0){status.Text=baseStatus;return;}
-  try{
-   string helper=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"XdpCommentSync.exe");
-   if(!File.Exists(helper)){status.Text=baseStatus+"（未找到 XdpCommentSync.exe，XDPPro 未同步）";return;}
-   bool running=false;try{running=Process.GetProcessesByName("XDPPro").Length>0;}catch{}
-   if(!running){status.Text=baseStatus+"（XDPPro 未运行，未实时同步）";return;}
-   string tmp=Path.Combine(Path.GetTempPath(),"xdpcomment_batch_"+Guid.NewGuid().ToString("N")+".txt");
-   var lines=new List<string>();foreach(var kv in changes)lines.Add(kv.Key+"\t"+Convert.ToBase64String(Encoding.UTF8.GetBytes(kv.Value??"")));
-   File.WriteAllLines(tmp,lines,new UTF8Encoding(false));
-   int n=changes.Count;status.Text=baseStatus+"；正在同步 XDPPro…";
-   var t=new System.Threading.Thread(()=>{
-    string res;lock(xdpBatchLock){res=RunXdpProBatch(helper,project,tmp,n);}
-    try{File.Delete(tmp);}catch{}
-    try{if(IsHandleCreated)BeginInvoke(new Action(()=>{if(!IsDisposed)status.Text=baseStatus+"；"+res;}));}catch{}
-   });t.IsBackground=true;t.Start();
-  }catch(Exception ex){status.Text=baseStatus+"；XDPPro 同步启动失败："+ex.Message;}
+ // 注释修改先立即写回 .xdp；XDPPro 界面同步进入后台队列，工具界面不再等待同步完成。
+ // 连续修改多个单元格时按地址合并（同一地址保留最后一次修改），由单个后台线程顺序推送给 XDPPro。
+ void QueueXdpProSync(string project,IDictionary<string,string> changes,string baseStatus){
+  if(changes==null||changes.Count==0)return;
+  bool startWorker=false;
+  lock(xdpBatchLock){
+   foreach(var kv in changes)pendingXdpChanges[kv.Key]=kv.Value??"";
+   xdpPendingBaseStatus=baseStatus??"已写回工程";
+   if(!xdpWorkerRunning){xdpWorkerRunning=true;startWorker=true;}
+  }
+  if(!startWorker){try{status.Text=(baseStatus??"已写回工程")+"；已加入同步队列，等待 XDPPro 同步…";}catch{}return;}
+  var t=new System.Threading.Thread(XdpSyncWorkerLoop);t.IsBackground=true;t.Start();
+ }
+ void UpdateStatusSafe(string text){
+  try{if(IsHandleCreated&&!IsDisposed)BeginInvoke(new Action(()=>{if(!IsDisposed)status.Text=text;}));}catch{}
+ }
+ void XdpSyncWorkerLoop(){
+  while(true){
+   Dictionary<string,string> batch;string baseStatus;string project;
+   lock(xdpBatchLock){
+    if(pendingXdpChanges.Count==0){xdpWorkerRunning=false;return;}
+    batch=new Dictionary<string,string>(pendingXdpChanges,StringComparer.OrdinalIgnoreCase);pendingXdpChanges.Clear();
+    baseStatus=xdpPendingBaseStatus;project=cfg.Project;
+   }
+   string res;
+   try{
+    string helper=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"XdpCommentSync.exe");
+    if(!File.Exists(helper))res="未找到 XdpCommentSync.exe，未实时同步 XDPPro";
+    else{
+     bool running=false;try{running=Process.GetProcessesByName("XDPPro").Length>0;}catch{}
+     if(!running)res="XDPPro 未运行，未实时同步";
+     else{
+      string tmp=Path.Combine(Path.GetTempPath(),"xdpcomment_batch_"+Guid.NewGuid().ToString("N")+".txt");
+      var lines=new List<string>();foreach(var kv in batch)lines.Add(kv.Key+"\t"+Convert.ToBase64String(Encoding.UTF8.GetBytes(kv.Value??"")));
+      File.WriteAllLines(tmp,lines,new UTF8Encoding(false));
+      UpdateStatusSafe(baseStatus+"；后台正在同步 XDPPro（"+batch.Count+" 条）…");
+      try{res=RunXdpProBatch(helper,project,tmp,batch.Count);}finally{try{File.Delete(tmp);}catch{}}
+     }
+    }
+   }catch(Exception ex){res="XDPPro 后台同步失败："+ex.Message;}
+   UpdateStatusSafe(baseStatus+"；"+res);
+  }
  }
  string RunXdpProBatch(string helper,string project,string batchFile,int count){
   try{
@@ -323,7 +350,8 @@ public class MainForm:Form {
     string output="";try{output=(p.StandardOutput.ReadToEnd()+" "+p.StandardError.ReadToEnd()).Trim();}catch{}
     if(p.ExitCode==0)return "已实时同步到 XDPPro 注释窗口";
     if(p.ExitCode==2)return "XDPPro 未打开该工程，未实时同步";
-    if(p.ExitCode==3)return "XDPPro 未打开软元件注释窗口，实时同步未完成";
+    if(p.ExitCode==3)return "XDPPro 未打开软元件注释窗口，实时同步未完成"+(string.IsNullOrEmpty(output)?"":"（"+output+"）");
+    if(p.ExitCode==4)return "未能自动切到 XDPPro 的软元件注释页签，实时同步未完成（"+output+"）";
     if(output.Length>180)output=output.Substring(0,180)+"…";
     return "XDPPro 实时同步失败"+(string.IsNullOrEmpty(output)?"":"："+output);
    }
@@ -339,30 +367,8 @@ public class MainForm:Form {
   string err;var changes=new Dictionary<string,string>{{address,value}};
   if(!Engine.UpdateRegComments(project,changes,out err)){MessageBox.Show(this,err,"保存注释失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);return false;}
   if(value=="")result.AddressComments.Remove(address);else result.AddressComments[address]=value;
-  status.Text=SyncXdpPro(project,address,value);
+  QueueXdpProSync(project,changes,"已写回工程（"+address+"）");
   return true;
- }
- string SyncXdpPro(string project,string address,string value){
-  try{
-   string helper=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"XdpCommentSync.exe");
-   if(!File.Exists(helper))return "已写回工程；未找到 XdpCommentSync.exe，未实时同步 XDPPro";
-   bool running=false;try{running=Process.GetProcessesByName("XDPPro").Length>0;}catch{}
-   if(!running)return "已写回工程（XDPPro 未运行，未实时同步）";
-   string tmp=Path.Combine(Path.GetTempPath(),"xdpcomment_"+Guid.NewGuid().ToString("N")+".txt");
-   File.WriteAllText(tmp,value??"",new UTF8Encoding(false));
-   try{
-    string args="--project "+QuoteArg(project)+" --address "+QuoteArg(address)+" --value-file "+QuoteArg(tmp);
-    var psi=new ProcessStartInfo(helper,args){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
-    using(var p=Process.Start(psi)){
-     if(!p.WaitForExit(7000)){try{p.Kill();}catch{}return "已写回工程；XDPPro 实时同步超时";}
-     string output="";try{output=(p.StandardOutput.ReadToEnd()+" "+p.StandardError.ReadToEnd()).Trim();}catch{}
-     if(p.ExitCode==0)return "已写回工程，并实时同步到 XDPPro 注释窗口："+address;
-     if(p.ExitCode==2)return "已写回工程（XDPPro 未打开该工程，未实时同步）";
-     if(p.ExitCode==3)return "已写回工程；XDPPro 未打开软元件注释窗口，实时同步未完成";
-     return "已写回工程；XDPPro 实时同步失败"+(string.IsNullOrEmpty(output)?"":"："+output);
-    }
-   }finally{try{File.Delete(tmp);}catch{}}
-  }catch(Exception ex){return "已写回工程；XDPPro 实时同步失败："+ex.Message;}
  }
  static string QuoteArg(string s){return "\""+(s??"").Replace("\"","\\\"")+"\"";}
  // 不再经过系统“另存为”对话框：系统对话框在无写权限的目录会直接弹出权限错误。
