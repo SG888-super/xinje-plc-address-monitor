@@ -24,8 +24,9 @@ public class MainForm:Form {
  Dictionary<DataGridView,List<AddressListRow>> addressRows=new Dictionary<DataGridView,List<AddressListRow>>();
  Dictionary<DataGridView,List<AddressListRow>> addressView=new Dictionary<DataGridView,List<AddressListRow>>();
   Dictionary<DataGridView,DarkDropdown> addressFilters=new Dictionary<DataGridView,DarkDropdown>();
- Dictionary<string,Label> addressSummaries=new Dictionary<string,Label>(StringComparer.OrdinalIgnoreCase);
+  Dictionary<string,Label> addressSummaries=new Dictionary<string,Label>(StringComparer.OrdinalIgnoreCase);
   Dictionary<Panel,NavButton> navMap=new Dictionary<Panel,NavButton>();
+  Panel gvarPanel=null; Label gvarHint=null; string selectedVarTableName=""; ContextMenuStrip gvarTableMenu=null;
   List<string> copiedComments=null; string copiedClipboardText="";
   readonly object xdpBatchLock=new object();
   readonly Dictionary<string,string> pendingXdpChanges=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
@@ -68,7 +69,7 @@ public class MainForm:Form {
   p.Visible=false;pages.Add(p);pageHost.Controls.Add(p);return p;
  }
  public MainForm(){
-  Text="信捷实时监控助手 v5.14 · XD5 / XDP";Width=1380;Height=880;MinimumSize=new Size(1180,720);Font=new Font("Microsoft YaHei UI",9);StartPosition=FormStartPosition.CenterScreen;BackColor=Theme.Bg;DoubleBuffered=true;
+  Text="信捷实时监控助手 v5.15 · XD5 / XDP";Width=1380;Height=880;MinimumSize=new Size(1180,720);Font=new Font("Microsoft YaHei UI",9);StartPosition=FormStartPosition.CenterScreen;BackColor=Theme.Bg;DoubleBuffered=true;
   SetStyle(ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint,true);
   configPath=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"settings.xml");
   try{Icon=new Icon(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"app.ico"));}catch{}
@@ -143,7 +144,7 @@ public class MainForm:Form {
   var nav=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=false,BackColor=Color.Transparent,Padding=new Padding(14,2,10,4)};
   var bottom=new Panel{Dock=DockStyle.Bottom,Height=52,BackColor=Color.Transparent};
   bottom.Controls.Add(new Label{Text="●",AutoSize=true,ForeColor=Theme.Green,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8f),Location=new Point(20,17)});
-  bottom.Controls.Add(new Label{Text="v5.14  ·  本地只读分析",AutoSize=true,ForeColor=Theme.Dim,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8.4f),Location=new Point(38,15)});
+  bottom.Controls.Add(new Label{Text="v5.15  ·  本地只读分析",AutoSize=true,ForeColor=Theme.Dim,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8.4f),Location=new Point(38,15)});
   sb.Controls.Add(nav);sb.Controls.Add(brand);sb.Controls.Add(bottom);
   for(int i=0;i<pages.Count;i++){
    var tp=pages[i];
@@ -152,8 +153,38 @@ public class MainForm:Form {
    var nb=new NavButton{Text=tp.Text,Badge=NavBadge(tp.Text),Width=190,Height=36,Margin=new Padding(0,3,0,3)};
    nb.Click+=(s,e)=>{ShowPage(tp);};
    nav.Controls.Add(nb);navMap[tp]=nb;
+   if(tp.Text=="全局变量表")AttachVarTableHover(nb);
   }
   return sb;
+ }
+ // 鼠标悬停在“全局变量表”导航上时才弹出子菜单：列出工程中用户创建的每个变量表（GVT），点击切换查看，互不混合。
+ void AttachVarTableHover(NavButton nb){
+  nb.MouseEnter+=(s,e)=>{
+   try{
+    if(gvarTableMenu!=null){try{gvarTableMenu.Close();gvarTableMenu.Dispose();}catch{}gvarTableMenu=null;}
+    var menu=new ContextMenuStrip{ShowCheckMargin=false,ShowImageMargin=false,BackColor=Theme.Card,ForeColor=Theme.Text,Font=new Font("Microsoft YaHei UI",9.2f),Renderer=new DarkMenuRenderer()};
+    var tables=result.GlobalVarTables;
+    if(tables.Count==0)menu.Items.Add(new ToolStripMenuItem("（工程中没有用户变量表）"){Enabled=false});
+    foreach(var t in tables){
+     var item=new ToolStripMenuItem(t.Name+"  ("+t.Variables.Count+")");
+     item.Checked=string.Equals(t.Name,selectedVarTableName,StringComparison.OrdinalIgnoreCase);
+     item.Click+=(ss,ee)=>{selectedVarTableName=t.Name;BindGlobalVars();if(gvarPanel!=null)ShowPage(gvarPanel);};
+     menu.Items.Add(item);
+    }
+    gvarTableMenu=menu;
+    var closeTimer=new Timer{Interval=260};
+    closeTimer.Tick+=(ts,te)=>{
+     closeTimer.Stop();closeTimer.Dispose();
+     Point cp=Cursor.Position;
+     bool inBtn=nb.ClientRectangle.Contains(nb.PointToClient(cp));
+     bool inMenu=menu.Visible&&menu.Bounds.Contains(cp);
+     if(!inBtn&&!inMenu){try{menu.Close();}catch{}}
+    };
+    menu.MouseLeave+=(ss,ee)=>closeTimer.Start();
+    nb.MouseLeave+=(ss,ee)=>closeTimer.Start();
+    menu.Show(nb,new Point(nb.Width+2,0));
+   }catch{}
+  };
  }
  static Label NavGroup(string text){
   return new Label{Text=text,AutoSize=false,Width=188,Height=25,ForeColor=Theme.Dim,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8.4f,FontStyle.Bold),TextAlign=ContentAlignment.BottomLeft,Margin=new Padding(8,10,0,2)};
@@ -290,6 +321,7 @@ public class MainForm:Form {
   }
   if(changes.Count==0){status.Text="目标位置已有相同的地址注释，无需粘贴。";return true;}
   string err;if(!Engine.UpdateRegComments(cfg.Project,changes,out err)){MessageBox.Show(this,err,"粘贴注释失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);return true;}
+  signature=Signature(); // 本次写回由工具自己完成，内存中的地址表已同步更新，不再触发自动复查刷新屏幕
   foreach(var kv in targets){var row=kv.Key;string v=kv.Value;if(v=="")result.AddressComments.Remove(row.Address);else result.AddressComments[row.Address]=v;row.Comment=v;}
   grid.Invalidate();
   string baseStatus="已粘贴 "+changes.Count+" 条地址注释并写回工程";
@@ -366,6 +398,7 @@ public class MainForm:Form {
  bool SaveComment(string project,string address,string value){
   string err;var changes=new Dictionary<string,string>{{address,value}};
   if(!Engine.UpdateRegComments(project,changes,out err)){MessageBox.Show(this,err,"保存注释失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);return false;}
+  signature=Signature(); // 自己写回工程后不触发2秒轮询整表刷新，保持当前滚动位置和选中单元格
   if(value=="")result.AddressComments.Remove(address);else result.AddressComments[address]=value;
   QueueXdpProSync(project,changes,"已写回工程（"+address+"）");
   return true;
@@ -438,10 +471,22 @@ public class MainForm:Form {
   if(s.AnonRanges!="—")sb.Append("（").Append(s.AnonRanges).Append("）");
   return sb.ToString();
  }
- void GlobalVarPage(){var panel=new RoundedPanel{Dock=DockStyle.Fill,Padding=new Padding(16,12,16,14),Fill=Theme.Card,BorderColor=Theme.Border,Radius=18};var hint=new Label{Dock=DockStyle.Top,Height=42,Text="全局变量表中映射的地址会实时读取并计入各地址表的已用范围；双击一行查看来源。未在表中映射、仅在指令里出现的变量也会按变量名解析到对应地址。",ForeColor=Theme.Muted,BackColor=Theme.Card,Font=new Font("Microsoft YaHei UI",9f)};panel.Controls.Add(gvars);panel.Controls.Add(hint);Page("全局变量表",panel);
-  gvars.CellDoubleClick+=(s,e)=>{if(e.RowIndex<0)return;var row=gvars.Rows[e.RowIndex].DataBoundItem as GlobalVarRow;if(row==null)return;MessageBox.Show("变量名："+row.Name+"\r\n类型："+row.VarType+"\r\n映射地址："+row.VarMap+"\r\n占用范围："+row.Range+"\r\n注释："+row.Comment+"\r\n\r\n来源："+row.Source,"全局变量");};
+ void GlobalVarPage(){var panel=new RoundedPanel{Dock=DockStyle.Fill,Padding=new Padding(16,12,16,14),Fill=Theme.Card,BorderColor=Theme.Border,Radius=18};var hint=new Label{Dock=DockStyle.Top,Height=42,Text="按工程中创建的各张变量表分别显示（鼠标移到左侧“全局变量表”上会弹出子菜单）；映射地址计入各地址表已用范围，双击行看来源。",ForeColor=Theme.Muted,BackColor=Theme.Card,Font=new Font("Microsoft YaHei UI",9f)};gvarPanel=panel;gvarHint=hint;panel.Controls.Add(gvars);panel.Controls.Add(hint);Page("全局变量表",panel);
+   gvars.CellDoubleClick+=(s,e)=>{if(e.RowIndex<0)return;var row=gvars.Rows[e.RowIndex].DataBoundItem as GlobalVarRow;if(row==null)return;MessageBox.Show("变量名："+row.Name+"\r\n类型："+row.VarType+"\r\n映射地址："+row.VarMap+"\r\n占用范围："+row.Range+"\r\n注释："+row.Comment+"\r\n\r\n来源："+row.Source,"全局变量");};
  }
- void BindGlobalVars(){var rows=result.GlobalVars.Select(g=>new GlobalVarRow{Name=g.Name,VarType=g.VarType,VarMap=string.IsNullOrWhiteSpace(g.VarMap)?"—":g.VarMap,Range=string.IsNullOrEmpty(g.Area)?"—":g.Range,Comment=g.Comment,Source=g.Source}).ToList();gvars.DataSource=rows;Translate(gvars,new[]{"变量名","类型","映射地址","占用范围","注释","来源"});if(gvars.Columns.Count==6){gvars.Columns[0].FillWeight=110;gvars.Columns[1].FillWeight=70;gvars.Columns[2].FillWeight=70;gvars.Columns[3].FillWeight=80;gvars.Columns[4].FillWeight=90;gvars.Columns[5].FillWeight=120;}}
+ void BindGlobalVars(){
+  var tables=result.GlobalVarTables;
+  var sourceVars=result.GlobalVars;string currentTable="";
+  if(tables!=null&&tables.Count>0){
+   if(string.IsNullOrEmpty(selectedVarTableName)||!tables.Any(q=>string.Equals(q.Name,selectedVarTableName,StringComparison.OrdinalIgnoreCase)))selectedVarTableName=tables[0].Name;
+   var tbl=tables.FirstOrDefault(x=>string.Equals(x.Name,selectedVarTableName,StringComparison.OrdinalIgnoreCase))??tables[0];
+   currentTable=tbl.Name;sourceVars=tbl.Variables;
+  }
+  var rows=sourceVars.Select(g=>new GlobalVarRow{Name=g.Name,VarType=g.VarType,VarMap=string.IsNullOrWhiteSpace(g.VarMap)?"—":g.VarMap,Range=string.IsNullOrEmpty(g.Area)?"—":g.Range,Comment=g.Comment,Source=g.Source}).ToList();
+  gvars.DataSource=rows;Translate(gvars,new[]{"变量名","类型","映射地址","占用范围","注释","来源"});
+  if(gvars.Columns.Count==6){gvars.Columns[0].FillWeight=110;gvars.Columns[1].FillWeight=70;gvars.Columns[2].FillWeight=70;gvars.Columns[3].FillWeight=80;gvars.Columns[4].FillWeight=90;gvars.Columns[5].FillWeight=120;}
+  if(gvarHint!=null)gvarHint.Text=currentTable==""?"未找到用户变量表。":"当前变量表："+currentTable+"（"+rows.Count+" 个变量，共 "+tables.Count+" 张表）；映射地址计入各地址表已用范围，双击行看来源。鼠标移到左侧“全局变量表”上可切换其它表。";
+ }
  void EnsureValid(){if(!valid||busy||Signature()!=signature)throw new InvalidOperationException("请先复查当前工程，读取失败或内容变化时不能导出旧结果。");}
  void ChooseProject(){using(var d=new OpenFileDialog{Filter="信捷 XDP 工程|*.xdp",FileName=cfg.Project})if(d.ShowDialog()==DialogResult.OK){cfg.Project=d.FileName;project.Text=cfg.Project;Save();Scan();}}
  void Save(){var tmp=configPath+".tmp";using(var s=File.Create(tmp))new XmlSerializer(typeof(Settings)).Serialize(s,cfg);if(File.Exists(configPath))File.Replace(tmp,configPath,null);else File.Move(tmp,configPath);}

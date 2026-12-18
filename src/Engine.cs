@@ -15,10 +15,12 @@ public class Symbol { public string Name{get;set;} public string Address{get;set
 // 全局变量表中的一个变量：变量名 + 类型 + 映射地址（来自 globalvartablelist.xmd）
 public class GlobalVar {
  public string Name{get;set;} public string VarType{get;set;} public string VarMap{get;set;} public string Comment{get;set;} public string Source{get;set;}
+ public string TableName{get;set;}
  public string Area{get;set;} public int Start{get;set;} public int End{get;set;} public bool Bit{get;set;}
  public string Range{get{ if(string.IsNullOrEmpty(Area))return VarMap??"—";return Start==End?Area+Start:Area+Start+".."+Area+End; }}
  public Access ToAccess(string loc){int w=Bit?1:16;return new Access{Area=Area,Start=Start*w,End=End*w+(w-1),Write=false,Token=Name,Location=loc,Op="全局变量"};}
 }
+public class GlobalVarTable { public string Name{get;set;} public string Classify{get;set;} public List<GlobalVar> Variables=new List<GlobalVar>(); }
 public class PouParam { public string Name,Classify,VarType; public PouParam(string name,string classify,string type){Name=name;Classify=classify;VarType=type;} }
 public class PouDef { public string Name,Type,Language; public Dictionary<string,PouParam> Params=new Dictionary<string,PouParam>(StringComparer.OrdinalIgnoreCase); }
 public class UserMember { public string Name,Type; public UserMember(string name,string type){Name=name;Type=type;} }
@@ -51,6 +53,7 @@ public class Access {
 public class Result {
  public List<Finding> Findings=new List<Finding>(); public List<Symbol> Symbols=new List<Symbol>(); public List<Access> Accesses=new List<Access>();
  public List<GlobalVar> GlobalVars=new List<GlobalVar>(); public Dictionary<string,GlobalVar> VarByName=new Dictionary<string,GlobalVar>(StringComparer.OrdinalIgnoreCase);
+  public List<GlobalVarTable> GlobalVarTables=new List<GlobalVarTable>();
   public Dictionary<string,GlobalVar> AllGlobalVars=new Dictionary<string,GlobalVar>(StringComparer.OrdinalIgnoreCase);
   public Dictionary<string,PouDef> Pous=new Dictionary<string,PouDef>(StringComparer.OrdinalIgnoreCase);
   public Dictionary<string,List<UserMember>> UserStructs=new Dictionary<string,List<UserMember>>(StringComparer.OrdinalIgnoreCase);
@@ -449,22 +452,35 @@ public static class Engine {
    var entry=zip.Entries.FirstOrDefault(e=>e.FullName.Replace('\\','/').EndsWith("/globalvartablelist.xmd",StringComparison.OrdinalIgnoreCase));
    if(entry==null)return;
    var doc=new System.Xml.XmlDocument();doc.XmlResolver=null;using(var stream=entry.Open())doc.Load(stream);
-   foreach(System.Xml.XmlNode bi in doc.SelectNodes("//GlobalVars/VarDataInfo/BaseInfo")){
-    string name=bi.SelectSingleNode("VarName")==null?"":bi.SelectSingleNode("VarName").InnerText;
-    string type=bi.SelectSingleNode("VarType")==null?"":bi.SelectSingleNode("VarType").InnerText;
-    string map=bi.SelectSingleNode("VarMap")==null?"":bi.SelectSingleNode("VarMap").InnerText;
-    string note=bi.SelectSingleNode("VarComment")==null?"":bi.SelectSingleNode("VarComment").InnerText;
-    if(string.IsNullOrWhiteSpace(name))continue;
-    var gv=new GlobalVar{Name=name,VarType=type,VarMap=map,Comment=note,Source=source+" / 全局变量表"};
-    r.AllGlobalVars[name]=gv;
-    string area;int st,en;
-    if(ParseVarMap(map,out area,out st,out en)){
-     gv.Area=area;gv.Start=st;bool bit=new[]{"X","Y","M","HM","S","SM","C","T"}.Contains(area);
-     gv.Bit=bit;
-     if(st==en)gv.End=st+VarWords(type)-1; else gv.End=en; // 单点变量按类型宽度延伸；显式范围直接用
-     r.VarByName[name]=gv;
+   // 按工程 globalvartablelist.xmd 里用户创建的表（GVT）分表读取，不再把所有表混成一张。
+   // _SYS_AXIS / _SYS_PID 等系统表（GVTClassify=GTV_SYS）不显示在用户变量表菜单里。
+   var tables=doc.SelectNodes("//GlobalVarTableList/GVT");
+   if(tables!=null){
+    foreach(System.Xml.XmlNode gvt in tables){
+     string tn=gvt.SelectSingleNode("GVTName")==null?"":gvt.SelectSingleNode("GVTName").InnerText.Trim();
+     string cls=gvt.SelectSingleNode("GVTClassify")==null?"":gvt.SelectSingleNode("GVTClassify").InnerText.Trim();
+     if(tn.StartsWith("_SYS_",StringComparison.OrdinalIgnoreCase)||string.Equals(cls,"GTV_SYS",StringComparison.OrdinalIgnoreCase))continue;
+     var table=new GlobalVarTable{Name=string.IsNullOrEmpty(tn)?"(未命名变量表)":tn,Classify=cls};
+     foreach(System.Xml.XmlNode bi in gvt.SelectNodes("GlobalVars/VarDataInfo/BaseInfo")){
+      string name=bi.SelectSingleNode("VarName")==null?"":bi.SelectSingleNode("VarName").InnerText;
+      string type=bi.SelectSingleNode("VarType")==null?"":bi.SelectSingleNode("VarType").InnerText;
+      string map=bi.SelectSingleNode("VarMap")==null?"":bi.SelectSingleNode("VarMap").InnerText;
+      string note=bi.SelectSingleNode("VarComment")==null?"":bi.SelectSingleNode("VarComment").InnerText;
+      if(string.IsNullOrWhiteSpace(name))continue;
+      var gv=new GlobalVar{Name=name,VarType=type,VarMap=map,Comment=note,TableName=table.Name,Source=source+" / 全局变量表 / "+table.Name};
+      r.AllGlobalVars[name]=gv;
+      string area;int st,en;
+      if(ParseVarMap(map,out area,out st,out en)){
+       gv.Area=area;gv.Start=st;bool bit=new[]{"X","Y","M","HM","S","SM","C","T"}.Contains(area);
+       gv.Bit=bit;
+       if(st==en)gv.End=st+VarWords(type)-1; else gv.End=en; // 单点变量按类型宽度延伸；显式范围直接用
+       r.VarByName[name]=gv;
+      }
+      table.Variables.Add(gv);
+      r.GlobalVars.Add(gv);
+     }
+     r.GlobalVarTables.Add(table);
     }
-    r.GlobalVars.Add(gv);
    }
   }
  }

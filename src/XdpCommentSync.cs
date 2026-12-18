@@ -107,6 +107,16 @@ static class Program
         try { value = File.Exists(valueFile) ? File.ReadAllText(valueFile, Encoding.UTF8) : ""; }
         catch (Exception ex) { Console.WriteLine("READ_VALUE_FAILED: " + ex.Message); return 6; }
         IntPtr comment = FindCommentWindow(main, project);
+        // 优先完全后台：注释窗口即使停在屏幕外/非激活，也直接走 MSAA 修改，不切页签、不抢前台、不显示任何窗口。
+        if (comment != IntPtr.Zero)
+        {
+            string hiddenError;
+            if (TrySetCommentByMsaa(main, comment, address, value, out hiddenError))
+            {
+                Console.WriteLine("OK");
+                return 0;
+            }
+        }
         bool wasVisible = comment != IntPtr.Zero && IsOnScreen(comment);
         RECT prevDocRect = new RECT();
         IntPtr prevDoc = wasVisible ? IntPtr.Zero : FindVisibleEditor(main, comment, out prevDocRect);
@@ -171,6 +181,17 @@ static class Program
         catch (Exception ex) { Console.WriteLine("READ_BATCH_FAILED: " + ex.Message); return 6; }
         if (entries.Count == 0) { Console.WriteLine("EMPTY_BATCH"); return 6; }
         IntPtr comment = FindCommentWindow(main, project);
+        if (comment != IntPtr.Zero)
+        {
+            var remain = new List<KeyValuePair<string, string>>();
+            foreach (var kv in entries)
+            {
+                string hiddenError;
+                if (!TrySetCommentByMsaa(main, comment, kv.Key, kv.Value, out hiddenError)) remain.Add(kv);
+            }
+            if (remain.Count == 0) { Console.WriteLine("OK " + entries.Count); return 0; }
+            entries = remain;
+        }
         bool wasVisible = comment != IntPtr.Zero && IsOnScreen(comment);
         RECT prevDocRect = new RECT();
         IntPtr prevDoc = wasVisible ? IntPtr.Zero : FindVisibleEditor(main, comment, out prevDocRect);
