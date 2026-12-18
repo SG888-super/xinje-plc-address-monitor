@@ -26,7 +26,7 @@ public class MainForm:Form {
   Dictionary<DataGridView,DarkDropdown> addressFilters=new Dictionary<DataGridView,DarkDropdown>();
   Dictionary<string,Label> addressSummaries=new Dictionary<string,Label>(StringComparer.OrdinalIgnoreCase);
   Dictionary<Panel,NavButton> navMap=new Dictionary<Panel,NavButton>();
-  Panel gvarPanel=null; Label gvarHint=null; string selectedVarTableName=""; ContextMenuStrip gvarTableMenu=null;
+  Panel gvarPanel=null; Label gvarHint=null; string selectedVarTableName=""; Timer gvarSubTimer=null;
   List<string> copiedComments=null; string copiedClipboardText="";
   readonly object xdpBatchLock=new object();
   readonly Dictionary<string,string> pendingXdpChanges=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
@@ -69,7 +69,7 @@ public class MainForm:Form {
   p.Visible=false;pages.Add(p);pageHost.Controls.Add(p);return p;
  }
  public MainForm(){
-  Text="信捷实时监控助手 v5.15 · XD5 / XDP";Width=1380;Height=880;MinimumSize=new Size(1180,720);Font=new Font("Microsoft YaHei UI",9);StartPosition=FormStartPosition.CenterScreen;BackColor=Theme.Bg;DoubleBuffered=true;
+  Text="信捷实时监控助手 v5.15.1 · XD5 / XDP";Width=1380;Height=880;MinimumSize=new Size(1180,720);Font=new Font("Microsoft YaHei UI",9);StartPosition=FormStartPosition.CenterScreen;BackColor=Theme.Bg;DoubleBuffered=true;
   SetStyle(ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint,true);
   configPath=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"settings.xml");
   try{Icon=new Icon(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"app.ico"));}catch{}
@@ -153,40 +153,46 @@ public class MainForm:Form {
    var nb=new NavButton{Text=tp.Text,Badge=NavBadge(tp.Text),Width=190,Height=36,Margin=new Padding(0,3,0,3)};
    nb.Click+=(s,e)=>{ShowPage(tp);};
    nav.Controls.Add(nb);navMap[tp]=nb;
-   if(tp.Text=="全局变量表")AttachVarTableHover(nb);
+   if(tp.Text=="全局变量表"){
+    var sub=new Panel{Width=174,Height=0,Visible=false,BackColor=Color.Transparent,Margin=new Padding(18,0,0,3)};
+    nav.Controls.Add(sub);AttachVarTableHover(nb,sub);
+   }
   }
   return sb;
  }
- // 鼠标悬停在“全局变量表”导航上时才弹出子菜单：列出工程中用户创建的每个变量表（GVT），点击切换查看，互不混合。
- void AttachVarTableHover(NavButton nb){
-  nb.MouseEnter+=(s,e)=>{
-   try{
-    if(gvarTableMenu!=null){try{gvarTableMenu.Close();gvarTableMenu.Dispose();}catch{}gvarTableMenu=null;}
-    var menu=new ContextMenuStrip{ShowCheckMargin=false,ShowImageMargin=false,BackColor=Theme.Card,ForeColor=Theme.Text,Font=new Font("Microsoft YaHei UI",9.2f),Renderer=new DarkMenuRenderer()};
-    var tables=result.GlobalVarTables;
-    if(tables.Count==0)menu.Items.Add(new ToolStripMenuItem("（工程中没有用户变量表）"){Enabled=false});
-    foreach(var t in tables){
-     var item=new ToolStripMenuItem(t.Name+"  ("+t.Variables.Count+")");
-     item.Checked=string.Equals(t.Name,selectedVarTableName,StringComparison.OrdinalIgnoreCase);
-     item.Click+=(ss,ee)=>{selectedVarTableName=t.Name;BindGlobalVars();if(gvarPanel!=null)ShowPage(gvarPanel);};
-     menu.Items.Add(item);
-    }
-    gvarTableMenu=menu;
-    var closeTimer=new Timer{Interval=260};
-    closeTimer.Tick+=(ts,te)=>{
-     closeTimer.Stop();closeTimer.Dispose();
-     Point cp=Cursor.Position;
-     bool inBtn=nb.ClientRectangle.Contains(nb.PointToClient(cp));
-     bool inMenu=menu.Visible&&menu.Bounds.Contains(cp);
-     if(!inBtn&&!inMenu){try{menu.Close();}catch{}}
-    };
-    menu.MouseLeave+=(ss,ee)=>closeTimer.Start();
-    nb.MouseLeave+=(ss,ee)=>closeTimer.Start();
-    menu.Show(nb,new Point(nb.Width+2,0));
-   }catch{}
-  };
+ // 鼠标悬停在“全局变量表”导航上时，在它正下方以带圆点“•”的缩进列表向下展开本项目创建的每张变量表，点击切换查看。
+ void FillVarSubMenu(NavButton nb,Panel sub){
+  sub.SuspendLayout();sub.Controls.Clear();
+  var tables=result.GlobalVarTables;int y=2;
+  if(tables.Count==0){sub.Controls.Add(new Label{Text="（暂无用户变量表）",Location=new Point(8,y),Size=new Size(160,26),ForeColor=Theme.Dim,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8.8f),TextAlign=ContentAlignment.MiddleLeft});y+=28;}
+  foreach(var t in tables){
+   bool cur=string.Equals(t.Name,selectedVarTableName,StringComparison.OrdinalIgnoreCase);
+   var item=new Label{Text="• "+t.Name+"  ("+t.Variables.Count+")",Location=new Point(6,y),Size=new Size(166,28),ForeColor=cur?Theme.Cyan:Color.FromArgb(180,195,222),BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8.8f,cur?FontStyle.Bold:FontStyle.Regular),TextAlign=ContentAlignment.MiddleLeft,Cursor=Cursors.Hand,AutoEllipsis=true};
+   var tt=t;
+   item.MouseEnter+=(ss,ee)=>{item.ForeColor=Theme.Cyan;if(gvarSubTimer!=null)gvarSubTimer.Stop();};
+   item.MouseLeave+=(ss,ee)=>{if(!string.Equals(selectedVarTableName,tt.Name,StringComparison.OrdinalIgnoreCase))item.ForeColor=Color.FromArgb(180,195,222);};
+   item.Click+=(ss,ee)=>{selectedVarTableName=tt.Name;BindGlobalVars();if(gvarPanel!=null)ShowPage(gvarPanel);};
+   sub.Controls.Add(item);y+=30;
+  }
+  sub.Height=y+2;sub.ResumeLayout();
  }
- static Label NavGroup(string text){
+ void AttachVarTableHover(NavButton nb,Panel sub){
+  if(gvarSubTimer==null){
+   gvarSubTimer=new Timer{Interval=260};
+   gvarSubTimer.Tick+=(ts,te)=>{
+    gvarSubTimer.Stop();
+    if(!sub.Visible)return;
+    Point cp=Cursor.Position;
+    bool inBtn=nb.RectangleToScreen(nb.ClientRectangle).Contains(cp);
+    bool inSub=sub.RectangleToScreen(sub.ClientRectangle).Contains(cp);
+    if(!inBtn&&!inSub)sub.Visible=false;
+   };
+  }
+  nb.MouseEnter+=(s,e)=>{FillVarSubMenu(nb,sub);sub.Visible=true;if(gvarSubTimer!=null)gvarSubTimer.Stop();};
+  nb.MouseLeave+=(s,e)=>{if(gvarSubTimer!=null){gvarSubTimer.Stop();gvarSubTimer.Start();}};
+  sub.MouseEnter+=(s,e)=>{if(gvarSubTimer!=null)gvarSubTimer.Stop();};
+  sub.MouseLeave+=(s,e)=>{if(gvarSubTimer!=null){gvarSubTimer.Stop();gvarSubTimer.Start();}};
+ } static Label NavGroup(string text){
   return new Label{Text=text,AutoSize=false,Width=188,Height=25,ForeColor=Theme.Dim,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8.4f,FontStyle.Bold),TextAlign=ContentAlignment.BottomLeft,Margin=new Padding(8,10,0,2)};
  }
  static string NavBadge(string name){
