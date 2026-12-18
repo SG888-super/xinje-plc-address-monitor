@@ -28,6 +28,7 @@ public class MainForm:Form {
   Dictionary<Panel,NavButton> navMap=new Dictionary<Panel,NavButton>();
   Panel gvarPanel=null; Label gvarHint=null; string selectedVarTableName=""; Timer gvarSubTimer=null;
   Dictionary<DataGridView,CellTextSelection> textSelections=new Dictionary<DataGridView,CellTextSelection>();
+  class GridScrollState { public int Top; public int Row; public int Col; public string Key; }
   List<string> copiedComments=null; string copiedClipboardText="";
   readonly object xdpBatchLock=new object();
   readonly Dictionary<string,string> pendingXdpChanges=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
@@ -70,7 +71,7 @@ public class MainForm:Form {
   p.Visible=false;pages.Add(p);pageHost.Controls.Add(p);return p;
  }
  public MainForm(){
-  Text="信捷实时监控助手 v5.17.0 · XD5 / XDP";Width=1380;Height=880;MinimumSize=new Size(1180,720);Font=new Font("Microsoft YaHei UI",9);StartPosition=FormStartPosition.CenterScreen;BackColor=Theme.Bg;DoubleBuffered=true;
+  Text="信捷实时监控助手 v5.17.1 · XD5 / XDP";Width=1380;Height=880;MinimumSize=new Size(1180,720);Font=new Font("Microsoft YaHei UI",9);StartPosition=FormStartPosition.CenterScreen;BackColor=Theme.Bg;DoubleBuffered=true;
   SetStyle(ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint,true);
   configPath=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"settings.xml");
   try{Icon=new Icon(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"app.ico"));}catch{}
@@ -531,15 +532,49 @@ public class MainForm:Form {
  void ChooseProject(){using(var d=new OpenFileDialog{Filter="信捷 XDP 工程|*.xdp",FileName=cfg.Project})if(d.ShowDialog()==DialogResult.OK){cfg.Project=d.FileName;project.Text=cfg.Project;Save();Scan();}}
  void Save(){var tmp=configPath+".tmp";using(var s=File.Create(tmp))new XmlSerializer(typeof(Settings)).Serialize(s,cfg);if(File.Exists(configPath))File.Replace(tmp,configPath,null);else File.Move(tmp,configPath);}
  string Signature(){if(string.IsNullOrWhiteSpace(cfg.Project))return "";try{var f=new FileInfo(cfg.Project);return cfg.Project+":"+f.Length+":"+f.LastWriteTimeUtc.Ticks;}catch{return cfg.Project+":missing";}}
- async void Scan(){if(busy)return;busy=true;valid=false;status.Text="正在读取已保存内容…";string before=Signature();string p=cfg.Project;
-  try{var next=await Task.Run(()=>Engine.Analyze(p,new string[0],""));if(before!=Signature()||p!=cfg.Project){signature="";status.Text="工程文件正在变化，等待下一次稳定读取。";return;}
-    result=next;signature=before;valid=true;ShowFindings();symbols.DataSource=result.Symbols;Translate(symbols,new[]{"符号","地址","注释","来源"});BindGlobalVars();BindMap(dmap,Engine.BuildAddressList(result,"D"));BindMap(hdmap,Engine.BuildAddressList(result,"HD"));BindMap(cdmap,Engine.BuildAddressList(result,"CD"));BindMap(tdmap,Engine.BuildAddressList(result,"TD"));BindMap(cmap,Engine.BuildAddressList(result,"C"));BindMap(tmap,Engine.BuildAddressList(result,"T"));BindMap(mmap,Engine.BuildAddressList(result,"M"));BindMap(hmmap,Engine.BuildAddressList(result,"HM"));BindStats();
-    int gaps=result.Findings.Count(f=>f.Level=="未覆盖");coverage.Text=string.Format((string.IsNullOrWhiteSpace(result.PlcModel)?"":result.PlcModel+" · ")+"{0} 个符号 · {7} 个全局变量（{8} 个已映射地址）· 程序段 {1}/{2} 已解析 · 指令 {3}/{4} 已识别 · {5} 项待复核 · {6} 项未覆盖｜容量与匿名地址见“地址管理”页",result.Symbols.Count,result.DecodedBlocks,result.Blocks.Count,result.Known,result.Lines,result.Findings.Count(f=>f.Level!="未覆盖"),gaps,result.GlobalVars.Count,result.GlobalVars.Count(g=>!string.IsNullOrEmpty(g.Area)));coverage.ForeColor=gaps>0?Theme.Yellow:Theme.Muted;
-   status.Text="已更新 "+DateTime.Now.ToString("HH:mm:ss")+"  |  "+(watch.Checked?"每2秒检查文件变化":"自动复查已暂停")+"  |  结果为静态候选，需人工核对执行条件。";
-    }catch(Exception ex){signature="";status.Text="读取失败，旧结果已失效："+ex.Message;coverage.Text="读取失败 / 不得据此判断地址占用";coverage.ForeColor=Theme.Red;findings.DataSource=null;symbols.DataSource=null;gvars.DataSource=null;stats.DataSource=null;dmap.DataSource=null;hdmap.DataSource=null;cdmap.DataSource=null;tdmap.DataSource=null;cmap.DataSource=null;tmap.DataSource=null;mmap.DataSource=null;hmmap.DataSource=null;addressRows.Clear();addrInfo.Text="读取失败 / 不得据此判断地址容量";foreach(var label in addressSummaries.Values)label.Text="读取失败，地址统计不可用";}
-  finally{busy=false;}
+ Dictionary<DataGridView,GridScrollState> CaptureGridStates(){
+  var d=new Dictionary<DataGridView,GridScrollState>();
+  foreach(var g in new[]{findings,symbols,gvars,dmap,hdmap,cdmap,tdmap,cmap,tmap,mmap,hmmap}){
+   try{
+    var st=new GridScrollState();st.Top=g.FirstDisplayedScrollingRowIndex;st.Row=g.CurrentCell==null?-1:g.CurrentCell.RowIndex;st.Col=g.CurrentCell==null?0:g.CurrentCell.ColumnIndex;
+    if(st.Row>=0&&st.Row<g.RowCount){
+     List<AddressListRow> view;
+     if(addressView.TryGetValue(g,out view)){if(st.Row<view.Count)st.Key=view[st.Row].Address;}
+     else{object item=g.Rows[st.Row].DataBoundItem;if(item is GlobalVarRow)st.Key=((GlobalVarRow)item).Name;else if(item is Symbol)st.Key=((Symbol)item).Name;}
+    }
+    d[g]=st;
+   }catch{}
+  }
+  return d;
  }
- void ShowFindings(){string q=filter.Text.Trim();findings.DataSource=result.Findings.Where(f=>q==""||string.Join(" ",new[]{f.Level,f.Kind,f.Address,f.Location,f.Detail}).IndexOf(q,StringComparison.OrdinalIgnoreCase)>=0).ToList();Translate(findings,new[]{"级别","类型","地址","位置","详情"});if(findings.Columns.Count==5){findings.Columns[0].FillWeight=35;findings.Columns[1].FillWeight=65;findings.Columns[2].FillWeight=65;findings.Columns[3].FillWeight=130;findings.Columns[4].FillWeight=180;}foreach(DataGridViewRow row in findings.Rows){var f=row.DataBoundItem as Finding;if(f!=null)row.DefaultCellStyle.ForeColor=f.Level=="高"?Theme.Red:f.Level=="未覆盖"?Theme.Yellow:Color.FromArgb(205,220,242);}}
+ void RestoreGridStates(Dictionary<DataGridView,GridScrollState> states){
+  foreach(var kv in states){var g=kv.Key;var st=kv.Value;if(st==null)continue;try{
+   int target=-1;List<AddressListRow> view;
+   if(addressView.TryGetValue(g,out view)&&!string.IsNullOrEmpty(st.Key)){for(int i=0;i<view.Count;i++)if(string.Equals(view[i].Address,st.Key,StringComparison.OrdinalIgnoreCase)){target=i;break;}}
+   else if(!string.IsNullOrEmpty(st.Key)){for(int i=0;i<g.RowCount;i++){object item=g.Rows[i].DataBoundItem;string key=item is GlobalVarRow?((GlobalVarRow)item).Name:(item is Symbol?((Symbol)item).Name:null);if(string.Equals(key,st.Key,StringComparison.OrdinalIgnoreCase)){target=i;break;}}}
+   if(target<0&&st.Row>=0&&g.RowCount>0)target=Math.Min(st.Row,g.RowCount-1);
+   if(target>=0&&target<g.RowCount){int col=Math.Min(st.Col,Math.Max(0,g.ColumnCount-1));g.CurrentCell=g.Rows[target].Cells[col];}else g.CurrentCell=null;
+   if(g.RowCount>0){int top=st.Top<0?0:Math.Min(st.Top,g.RowCount-1);g.FirstDisplayedScrollingRowIndex=top;}
+  }catch{}}
+ }
+ async void Scan(){if(busy)return;busy=true;valid=false;status.Text="正在读取已保存内容…";
+  try{
+   Result next=null;string usedSig=null;string p=cfg.Project;
+   // 立即复查时如果工程恰好在保存/被写入，重试几次稳定读取，不再直接放弃并保留旧表。
+   for(int attempt=0;attempt<3;attempt++){
+    string before=Signature();p=cfg.Project;
+    var candidate=await Task.Run(()=>Engine.Analyze(p,new string[0],""));
+    if(p==cfg.Project&&before==Signature()){next=candidate;usedSig=before;break;}
+    await Task.Delay(150);
+   }
+   if(next==null){signature="";status.Text="工程文件正在变化，等待下一次稳定读取。";return;}
+   var gridStates=CaptureGridStates();
+   result=next;signature=usedSig;valid=true;ShowFindings();symbols.DataSource=result.Symbols;Translate(symbols,new[]{"符号","地址","注释","来源"});BindGlobalVars();BindMap(dmap,Engine.BuildAddressList(result,"D"));BindMap(hdmap,Engine.BuildAddressList(result,"HD"));BindMap(cdmap,Engine.BuildAddressList(result,"CD"));BindMap(tdmap,Engine.BuildAddressList(result,"TD"));BindMap(cmap,Engine.BuildAddressList(result,"C"));BindMap(tmap,Engine.BuildAddressList(result,"T"));BindMap(mmap,Engine.BuildAddressList(result,"M"));BindMap(hmmap,Engine.BuildAddressList(result,"HM"));RestoreGridStates(gridStates);BindStats();
+   int gaps=result.Findings.Count(f=>f.Level=="未覆盖");coverage.Text=string.Format((string.IsNullOrWhiteSpace(result.PlcModel)?"":result.PlcModel+" · ")+"{0} 个符号 · {7} 个全局变量（{8} 个已映射地址）· 程序段 {1}/{2} 已解析 · 指令 {3}/{4} 已识别 · {5} 项待复核 · {6} 项未覆盖｜容量与匿名地址见“地址管理”页",result.Symbols.Count,result.DecodedBlocks,result.Blocks.Count,result.Known,result.Lines,result.Findings.Count(f=>f.Level!="未覆盖"),gaps,result.GlobalVars.Count,result.GlobalVars.Count(g=>!string.IsNullOrEmpty(g.Area)));coverage.ForeColor=gaps>0?Theme.Yellow:Theme.Muted;
+   status.Text="已更新 "+DateTime.Now.ToString("HH:mm:ss")+"  |  "+(watch.Checked?"每2秒检查文件变化":"自动复查已暂停")+"  |  结果为静态候选，需人工核对执行条件。";
+  }catch(Exception ex){signature="";status.Text="读取失败，旧结果已失效："+ex.Message;coverage.Text="读取失败 / 不得据此判断地址占用";coverage.ForeColor=Theme.Red;findings.DataSource=null;symbols.DataSource=null;gvars.DataSource=null;stats.DataSource=null;dmap.DataSource=null;hdmap.DataSource=null;cdmap.DataSource=null;tdmap.DataSource=null;cmap.DataSource=null;tmap.DataSource=null;mmap.DataSource=null;hmmap.DataSource=null;addressRows.Clear();addrInfo.Text="读取失败 / 不得据此判断地址容量";foreach(var label in addressSummaries.Values)label.Text="读取失败，地址统计不可用";}
+  finally{busy=false;}
+ } void ShowFindings(){string q=filter.Text.Trim();findings.DataSource=result.Findings.Where(f=>q==""||string.Join(" ",new[]{f.Level,f.Kind,f.Address,f.Location,f.Detail}).IndexOf(q,StringComparison.OrdinalIgnoreCase)>=0).ToList();Translate(findings,new[]{"级别","类型","地址","位置","详情"});if(findings.Columns.Count==5){findings.Columns[0].FillWeight=35;findings.Columns[1].FillWeight=65;findings.Columns[2].FillWeight=65;findings.Columns[3].FillWeight=130;findings.Columns[4].FillWeight=180;}foreach(DataGridViewRow row in findings.Rows){var f=row.DataBoundItem as Finding;if(f!=null)row.DefaultCellStyle.ForeColor=f.Level=="高"?Theme.Red:f.Level=="未覆盖"?Theme.Yellow:Color.FromArgb(205,220,242);}}
  static void Translate(DataGridView g,string[] names){for(int i=0;i<g.Columns.Count&&i<names.Length;i++)g.Columns[i].HeaderText=names[i];}
  void SaveReport(){
   EnsureValid();SaveReportAuto("地址检查报告.csv","检查报告");
