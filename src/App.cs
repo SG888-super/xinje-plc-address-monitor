@@ -73,7 +73,7 @@ public class MainForm:Form {
   p.Visible=false;pages.Add(p);pageHost.Controls.Add(p);return p;
  }
  public MainForm(){
-  Text="信捷实时监控助手 v5.18.3 · XD5 / XDP";Width=1380;Height=880;MinimumSize=new Size(1180,720);Font=new Font("Microsoft YaHei UI",9);StartPosition=FormStartPosition.CenterScreen;BackColor=Theme.Bg;DoubleBuffered=true;
+  Text="信捷实时监控助手 v5.18.4 · XD5 / XDP";Width=1380;Height=880;MinimumSize=new Size(1180,720);Font=new Font("Microsoft YaHei UI",9);StartPosition=FormStartPosition.CenterScreen;BackColor=Theme.Bg;DoubleBuffered=true;
   SetStyle(ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint,true);
   configPath=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"settings.xml");
   try{Icon=new Icon(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"app.ico"));}catch{}
@@ -118,7 +118,7 @@ public class MainForm:Form {
   coverage.Location=new Point(84,64);coverage.Size=new Size(840,22);
   var actions=new FlowLayoutPanel{Location=new Point(24,98),Height=42,Width=980,BackColor=Color.Transparent,WrapContents=false};
   project.ReadOnly=true;project.BorderStyle=BorderStyle.None;project.BackColor=Theme.Input;project.ForeColor=Theme.Text;project.Font=new Font("Microsoft YaHei UI",9.2f);
-  var pathHost=InputHost(project,360,36);pathHost.Margin=new Padding(0,3,6,3);actions.Controls.Add(pathHost);
+  var pathHost=InputHost(project,300,36);pathHost.Margin=new Padding(0,3,4,3);actions.Controls.Add(pathHost);
   actions.Controls.Add(Button("选择 .xdp",ChooseProject,true));
   actions.Controls.Add(Button("立即复查",()=>Scan()));
   actions.Controls.Add(Button("修复半角",()=>{string msg=ImeHalfWidthFixer.Fix();status.Text=msg;}));
@@ -161,7 +161,7 @@ public class MainForm:Form {
   var nav=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=false,BackColor=Color.Transparent,Padding=new Padding(14,2,10,4)};
   var bottom=new Panel{Dock=DockStyle.Bottom,Height=52,BackColor=Color.Transparent};
   bottom.Controls.Add(new Label{Text="●",AutoSize=true,ForeColor=Theme.Green,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8f),Location=new Point(20,17)});
-  bottom.Controls.Add(new Label{Text="v5.15  ·  本地只读分析",AutoSize=true,ForeColor=Theme.Dim,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8.4f),Location=new Point(38,15)});
+  bottom.Controls.Add(new Label{Text="v5.18.4  ·  本地只读分析",AutoSize=true,ForeColor=Theme.Dim,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8.4f),Location=new Point(38,15)});
   sb.Controls.Add(nav);sb.Controls.Add(brand);sb.Controls.Add(bottom);
   for(int i=0;i<pages.Count;i++){
    var tp=pages[i];
