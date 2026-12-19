@@ -12,7 +12,7 @@ using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 
 namespace PLCGuard {
-public class Settings { public string Project=""; public string Allowed=""; public bool AutoSave=false; public int AutoSaveSeconds=180; }
+public class Settings { public string Project=""; public string Allowed=""; public bool AutoSave=false; public int AutoSaveSeconds=180; public bool DarkMode=false; }
 public class GlobalVarRow { public string Name{get;set;} public string VarType{get;set;} public string VarMap{get;set;} public string Range{get;set;} public string Comment{get;set;} public string Source{get;set;} }
 public class MainForm:Form {
  [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd,int attr,ref int value,int size);
@@ -30,31 +30,34 @@ public class MainForm:Form {
   Dictionary<DataGridView,CellTextSelection> textSelections=new Dictionary<DataGridView,CellTextSelection>();
   class GridScrollState { public int Top; public int Row; public int Col; public string Key; }
   Timer imeGuard;
+  Timer pageAnimTimer; Panel pageAnimTarget; PageFadeOverlay pageFadeOverlay;
   ToggleSwitch autoSave; Timer autoSaveTimer; bool autoSaving; NumericUpDown saveInterval;
+  Rectangle normalBounds; bool compactMode; SidebarPanel sidebarPanel; HeroPanel headerPanel; Control pathHostControl;
+  FlowLayoutPanel headerActions, navPanel;
   List<string> copiedComments=null; string copiedClipboardText="";
   readonly object xdpBatchLock=new object();
   readonly Dictionary<string,string> pendingXdpChanges=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
   bool xdpWorkerRunning=false; string xdpPendingBaseStatus="";
  static DataGridView Grid(){
   var g=new FastGrid{Dock=DockStyle.Fill,ReadOnly=true,AllowUserToAddRows=false,AllowUserToDeleteRows=false,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,RowHeadersVisible=false,SelectionMode=DataGridViewSelectionMode.FullRowSelect,BackgroundColor=Theme.Card,BorderStyle=BorderStyle.None,GridColor=Theme.BorderSoft,EnableHeadersVisualStyles=false,AllowUserToResizeRows=false,ScrollBars=ScrollBars.Vertical};
-  g.ColumnHeadersDefaultCellStyle.BackColor=Color.FromArgb(250,243,235);
-  g.ColumnHeadersDefaultCellStyle.ForeColor=Color.FromArgb(120,100,88);
-  g.ColumnHeadersDefaultCellStyle.SelectionBackColor=Color.FromArgb(250,243,235);
-  g.ColumnHeadersDefaultCellStyle.SelectionForeColor=Color.FromArgb(120,100,88);
+  g.ColumnHeadersDefaultCellStyle.BackColor=Theme.Stage(250,243,235,16,27,47);
+  g.ColumnHeadersDefaultCellStyle.ForeColor=Theme.Stage(120,100,88,170,188,220);
+  g.ColumnHeadersDefaultCellStyle.SelectionBackColor=Theme.Stage(250,243,235,16,27,47);
+  g.ColumnHeadersDefaultCellStyle.SelectionForeColor=Theme.Stage(120,100,88,170,188,220);
   g.ColumnHeadersDefaultCellStyle.Font=new Font("Microsoft YaHei UI",9,FontStyle.Bold);
   g.ColumnHeadersDefaultCellStyle.Padding=new Padding(8,0,8,0);
   g.ColumnHeadersDefaultCellStyle.WrapMode=DataGridViewTriState.False;
   g.ColumnHeadersBorderStyle=DataGridViewHeaderBorderStyle.None;
   g.ColumnHeadersHeight=38;g.ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
-  g.AlternatingRowsDefaultCellStyle.BackColor=Color.FromArgb(253,249,243);
-  g.AlternatingRowsDefaultCellStyle.ForeColor=Theme.Text;
+  g.AlternatingRowsDefaultCellStyle.BackColor=Theme.Stage(253,249,243,11,18,34);
+  g.AlternatingRowsDefaultCellStyle.ForeColor=Theme.IsDark?Color.White:Theme.Text;
   g.RowTemplate.Height=36;
   g.DefaultCellStyle.BackColor=Theme.Card;
-  g.DefaultCellStyle.ForeColor=Theme.Text;
+  g.DefaultCellStyle.ForeColor=Theme.IsDark?Color.White:Theme.Text;
   g.DefaultCellStyle.Font=new Font("Microsoft YaHei UI",9.25f);
   g.DefaultCellStyle.Padding=new Padding(8,0,8,0);
-  g.DefaultCellStyle.SelectionBackColor=Color.FromArgb(247,224,211);
-  g.DefaultCellStyle.SelectionForeColor=Theme.Text;
+  g.DefaultCellStyle.SelectionBackColor=Theme.Stage(247,224,211,24,53,89);
+  g.DefaultCellStyle.SelectionForeColor=Theme.IsDark?Color.White:Theme.Text;
   g.CellBorderStyle=DataGridViewCellBorderStyle.SingleHorizontal;
   g.ShowCellToolTips=true;
   return g;
@@ -72,13 +75,25 @@ public class MainForm:Form {
   p.Controls.Add(content);p.Controls.Add(heading);
   p.Visible=false;pages.Add(p);pageHost.Controls.Add(p);return p;
  }
+ static int ToColorRef(Color c){return c.R|(c.G<<8)|(c.B<<16);}
+ void ApplyWindowTheme(){
+  try{
+   // 标题栏跟随当前主题：浅色用暖白标题栏+深色文字，深色用深蓝黑标题栏+浅色文字。
+   int dark=Theme.IsDark?1:0;int caption=ToColorRef(Theme.IsDark?Theme.Card:Theme.Bg);int text=ToColorRef(Theme.Text);int border=ToColorRef(Theme.Border);
+   DwmSetWindowAttribute(Handle,20,ref dark,4); // DWMWA_USE_IMMERSIVE_DARK_MODE (Win10 2004+/Win11)
+   DwmSetWindowAttribute(Handle,19,ref dark,4); // 旧版 Win10
+   DwmSetWindowAttribute(Handle,35,ref caption,4); // DWMWA_CAPTION_COLOR (Win11)
+   DwmSetWindowAttribute(Handle,36,ref text,4);    // DWMWA_TEXT_COLOR (Win11)
+   DwmSetWindowAttribute(Handle,34,ref border,4);  // DWMWA_BORDER_COLOR (Win11)
+  }catch{}
+ }
  public MainForm(){
-  Text="信捷实时监控助手 v5.18.4 · XD5 / XDP";Width=1380;Height=880;MinimumSize=new Size(1180,720);Font=new Font("Microsoft YaHei UI",9);StartPosition=FormStartPosition.CenterScreen;BackColor=Theme.Bg;DoubleBuffered=true;
+  Text="信捷实时监控助手 v5.20.0 · XD5 / XDP";Width=1380;Height=880;MinimumSize=new Size(1180,720);Font=new Font("Microsoft YaHei UI",9);StartPosition=FormStartPosition.CenterScreen;BackColor=Theme.Bg;DoubleBuffered=true;
   SetStyle(ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint,true);
   configPath=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"settings.xml");
   try{Icon=new Icon(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"app.ico"));}catch{}
   try{if(File.Exists(configPath))using(var s=File.OpenRead(configPath))cfg=(Settings)new XmlSerializer(typeof(Settings)).Deserialize(s);}catch(Exception ex){MessageBox.Show("设置读取失败，将使用空配置："+ex.Message);}
-  var header=BuildHeader();
+  headerPanel=BuildHeader();var header=headerPanel;
   pageHost.Dock=DockStyle.Fill;pageHost.BackColor=Theme.Bg;
   var statusHost=BuildStatusHost();
   var mainArea=new Panel{Dock=DockStyle.Fill,BackColor=Theme.Bg};
@@ -96,7 +111,7 @@ public class MainForm:Form {
   symbolPanel.Controls.Add(symbols);Page("工程符号",symbolPanel);GlobalVarPage();
   AddressStatsPage();
   var dPage=AddressPage("D区地址表",dmap,"D");AddressPage("HD保持区地址表",hdmap,"HD");AddressPage("CD计数器值表",cdmap,"CD");AddressPage("TD定时器值表",tdmap,"TD");AddressPage("C计数器点表",cmap,"C");AddressPage("T定时器点表",tmap,"T");AddressPage("M点地址表",mmap,"M");AddressPage("HM保持点表",hmmap,"HM");
-  var sidebar=BuildSidebar();
+  sidebarPanel=BuildSidebar();var sidebar=sidebarPanel;
   Controls.Add(mainArea);Controls.Add(sidebar);
   ShowPage(dPage);
   project.Text=cfg.Project;timer.Interval=2000;timer.Tick+=(s,e)=>{if(watch.Checked&&!busy){string sig=Signature();if(sig!=signature)Scan();}};timer.Start();
@@ -106,19 +121,59 @@ public class MainForm:Form {
  }
  protected override void OnHandleCreated(EventArgs e){
   base.OnHandleCreated(e);
-  try{int dark=1;DwmSetWindowAttribute(Handle,20,ref dark,4);DwmSetWindowAttribute(Handle,19,ref dark,4);}catch{}
+  ApplyWindowTheme();
+ }
+ void SetCompactMode(bool on){
+  if(on==compactMode)return;
+  if(on){
+   normalBounds=Bounds;compactMode=true;
+   // 不隐藏任何控件：按钮栏由头部 Resize 自动换行并调整标题区高度。
+   if(sidebarPanel!=null)sidebarPanel.Visible=true;
+   if(pathHostControl!=null){pathHostControl.Visible=true;pathHostControl.Width=240;}
+   if(navPanel!=null){navPanel.AutoScroll=true;navPanel.AutoScrollPosition=new Point(0,0);}
+   MinimumSize=new Size(800,580);
+   Size=new Size(980,720);
+   var wa=Screen.FromControl(this).WorkingArea;
+   Location=new Point(Math.Max(wa.Left+8,wa.Right-Width-16),Math.Max(wa.Top+8,wa.Top+(wa.Height-Height)/2));
+   TopMost=true;
+  }else{
+   compactMode=false;TopMost=false;
+   if(pathHostControl!=null)pathHostControl.Width=300;
+   if(navPanel!=null){navPanel.AutoScrollPosition=new Point(0,0);}
+   MinimumSize=new Size(1180,720);
+   Bounds=normalBounds;
+  }
+ } void SwitchThemeAnimated(){
+  Rectangle r=Bounds; string fadeFile=Path.Combine(Path.GetTempPath(),"xinje_theme_fade_"+Process.GetCurrentProcess().Id+".png");
+  try{using(var bmp=new Bitmap(r.Width,r.Height)){using(var g=Graphics.FromImage(bmp))g.CopyFromScreen(r.Location,Point.Empty,r.Size);bmp.Save(fadeFile,System.Drawing.Imaging.ImageFormat.Png);}}catch{fadeFile=null;}
+  cfg.DarkMode=!Theme.IsDark;try{Save();}catch{}
+  try{
+   var psi=new ProcessStartInfo{FileName=Application.ExecutablePath,WorkingDirectory=AppDomain.CurrentDomain.BaseDirectory,UseShellExecute=true};
+   if(fadeFile!=null)psi.Arguments="--theme-fade \""+fadeFile+"\" "+r.X+" "+r.Y+" "+r.Width+" "+r.Height;
+   Process.Start(psi);
+  }catch{}
+  if(fadeFile==null){Application.Exit();return;}
+  try{
+   var overlay=new Form{FormBorderStyle=FormBorderStyle.None,ShowInTaskbar=false,TopMost=true,StartPosition=FormStartPosition.Manual,Location=r.Location,Size=r.Size,BackColor=Color.Black};
+   overlay.BackgroundImage=Image.FromFile(fadeFile);overlay.BackgroundImageLayout=ImageLayout.Stretch;overlay.Opacity=1;
+   this.Hide();
+   var t=new Timer{Interval=15};int step=0;
+   t.Tick+=(s,e)=>{step++;overlay.Opacity=Math.Max(0,1-step/18f);if(step>=18){t.Stop();t.Dispose();overlay.Close();try{File.Delete(fadeFile);}catch{}Application.Exit();}};
+   overlay.Shown+=(s,e)=>t.Start();overlay.Show();
+  }catch{Application.Exit();}
  }
  HeroPanel BuildHeader(){
   var header=new HeroPanel{Dock=DockStyle.Top,Height=156};
   var mark=new LogoMark{Location=new Point(24,20),Size=new Size(44,44)};
-  var over=new Label{Text="XINJE · LIVE ADDRESS MONITOR",AutoSize=true,ForeColor=Color.FromArgb(170,120,98),BackColor=Color.Transparent,Font=new Font("Segoe UI",7.5f,FontStyle.Bold),Location=new Point(82,8)};
-  var title=new GradientLabel{Text="信捷实时监控助手",Font=new Font("Microsoft YaHei UI",21.5f,FontStyle.Bold),Location=new Point(80,20),Size=new Size(540,46),From=Color.FromArgb(70,50,45),To=Theme.Cyan};
+  var over=new Label{Text="XINJE · LIVE ADDRESS MONITOR",AutoSize=true,ForeColor=Theme.Stage(170,120,98,90,116,153),BackColor=Color.Transparent,Font=new Font("Segoe UI",7.5f,FontStyle.Bold),Location=new Point(82,8)};
+  var title=new GradientLabel{Text="信捷实时监控助手",Font=new Font("Microsoft YaHei UI",21.5f,FontStyle.Bold),Location=new Point(80,20),Size=new Size(540,46),From=Theme.Stage(70,50,45,231,242,255),To=Theme.Cyan};
   coverage.Text="直接读取已保存的 XDP 工程，按 PLC 型号容量整段展示已用、未使用与匿名地址范围。";
   coverage.AutoEllipsis=true;coverage.BackColor=Color.Transparent;coverage.ForeColor=Theme.Muted;coverage.Font=new Font("Microsoft YaHei UI",9.2f);
   coverage.Location=new Point(84,64);coverage.Size=new Size(840,22);
-  var actions=new FlowLayoutPanel{Location=new Point(24,98),Height=42,Width=980,BackColor=Color.Transparent,WrapContents=false};
-  project.ReadOnly=true;project.BorderStyle=BorderStyle.None;project.BackColor=Theme.Input;project.ForeColor=Theme.Text;project.Font=new Font("Microsoft YaHei UI",9.2f);
-  var pathHost=InputHost(project,300,36);pathHost.Margin=new Padding(0,3,4,3);actions.Controls.Add(pathHost);
+  var actions=new FlowLayoutPanel{Location=new Point(24,98),Height=42,Width=980,BackColor=Color.Transparent,WrapContents=true};
+  headerActions=actions;
+  project.ReadOnly=true;project.BorderStyle=BorderStyle.None;project.BackColor=Theme.Input;project.ForeColor=Theme.IsDark?Color.White:Theme.Text;project.Font=new Font("Microsoft YaHei UI",9.2f);
+  var pathHost=InputHost(project,300,36);pathHost.Margin=new Padding(0,3,4,3);pathHostControl=pathHost;actions.Controls.Add(pathHost);
   actions.Controls.Add(Button("选择 .xdp",ChooseProject,true));
   actions.Controls.Add(Button("立即复查",()=>Scan()));
   actions.Controls.Add(Button("修复半角",()=>{string msg=ImeHalfWidthFixer.Fix();status.Text=msg;}));
@@ -133,15 +188,26 @@ public class MainForm:Form {
   actions.Controls.Add(intervalHost);
   watch=new ToggleSwitch{Text="保存后自动复查",Checked=true,Width=160,Height=30,Margin=new Padding(10,4,0,4),Font=new Font("Microsoft YaHei UI",9f)};
   actions.Controls.Add(watch);
-  top=new ToggleSwitch{Text="窗口置顶",Width=112,Height=30,Margin=new Padding(8,4,0,4),Font=new Font("Microsoft YaHei UI",9f)};
-  top.CheckedChanged+=(s,e)=>TopMost=top.Checked;actions.Controls.Add(top);
+  top=new ToggleSwitch{Text="迷你置顶",Width=112,Height=30,Margin=new Padding(8,4,0,4),Font=new Font("Microsoft YaHei UI",9f)};
+  top.CheckedChanged+=(s,e)=>SetCompactMode(top.Checked);actions.Controls.Add(top);
   var live=new Label{Text="●  本地只读分析",AutoSize=true,BackColor=Color.Transparent,ForeColor=Theme.Green,Font=new Font("Microsoft YaHei UI",8.6f,FontStyle.Bold)};
   header.Controls.Add(mark);header.Controls.Add(over);header.Controls.Add(title);header.Controls.Add(coverage);header.Controls.Add(actions);header.Controls.Add(live);
+  bool headerLaying=false;
   header.Resize+=(s,e)=>{
-   coverage.Width=Math.Max(220,header.ClientSize.Width-110);
-   actions.Width=Math.Max(360,header.ClientSize.Width-48);
-   live.Location=new Point(Math.Max(720,header.ClientSize.Width-live.Width-28),24);
+   if(headerLaying)return;headerLaying=true;
+   try{
+    coverage.Width=Math.Max(220,header.ClientSize.Width-110);
+    actions.Width=Math.Max(360,header.ClientSize.Width-48);
+    actions.WrapContents=true;
+    // 按钮栏随窗口宽度自动换行，标题区高度跟着行数变化，任何尺寸下所有控件都在可视区域内。
+    int prefH=actions.GetPreferredSize(new Size(actions.Width,0)).Height;
+    actions.Height=Math.Max(42,prefH);
+    int want=98+actions.Height+12;
+    if(header.Height!=want)header.Height=want;
+    live.Location=new Point(Math.Max(84,header.ClientSize.Width-live.Width-28),24);
+   }finally{headerLaying=false;}
   };
+  header.HandleCreated+=(s,e)=>{try{header.PerformLayout();}catch{}};
   return header;
  }
  Panel BuildStatusHost(){
@@ -158,10 +224,14 @@ public class MainForm:Form {
   brand.Controls.Add(new LogoMark{Location=new Point(20,20),Size=new Size(42,42)});
   brand.Controls.Add(new Label{Text="信捷监控",AutoSize=true,ForeColor=Theme.Text,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",15f,FontStyle.Bold),Location=new Point(76,15)});
   brand.Controls.Add(new Label{Text="XINJE MONITOR",AutoSize=true,ForeColor=Theme.Dim,BackColor=Color.Transparent,Font=new Font("Segoe UI",7.5f,FontStyle.Bold),Location=new Point(78,45)});
-  var nav=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=false,BackColor=Color.Transparent,Padding=new Padding(14,2,10,4)};
+  var nav=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,BackColor=Color.Transparent,Padding=new Padding(14,2,10,4)};
+  navPanel=nav;
   var bottom=new Panel{Dock=DockStyle.Bottom,Height=52,BackColor=Color.Transparent};
   bottom.Controls.Add(new Label{Text="●",AutoSize=true,ForeColor=Theme.Green,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8f),Location=new Point(20,17)});
-  bottom.Controls.Add(new Label{Text="v5.18.4  ·  本地只读分析",AutoSize=true,ForeColor=Theme.Dim,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8.4f),Location=new Point(38,15)});
+  bottom.Controls.Add(new Label{Text="v5.20.0 · 本地只读",AutoSize=true,ForeColor=Theme.Dim,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8.2f),Location=new Point(26,15)});
+  var modeBtn=new RoundedButton{Text=Theme.IsDark?"浅色":"深色",Width=58,Height=30,Location=new Point(150,11),Font=new Font("Microsoft YaHei UI",8.4f,FontStyle.Bold)};
+  modeBtn.Click+=(s,e)=>SwitchThemeAnimated();
+  bottom.Controls.Add(modeBtn);
   sb.Controls.Add(nav);sb.Controls.Add(brand);sb.Controls.Add(bottom);
   for(int i=0;i<pages.Count;i++){
    var tp=pages[i];
@@ -188,10 +258,10 @@ public class MainForm:Form {
   if(tables.Count==0){sub.Controls.Add(new Label{Text="（暂无用户变量表）",Location=new Point(8,y),Size=new Size(160,26),ForeColor=Theme.Dim,BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8.8f),TextAlign=ContentAlignment.MiddleLeft});y+=28;}
   foreach(var t in tables){
    bool cur=string.Equals(t.Name,selectedVarTableName,StringComparison.OrdinalIgnoreCase);
-   var item=new Label{Text="• "+t.Name+"  ("+t.Variables.Count+")",Location=new Point(6,y),Size=new Size(166,28),ForeColor=cur?Theme.Cyan:Color.FromArgb(120,102,92),BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8.8f,cur?FontStyle.Bold:FontStyle.Regular),TextAlign=ContentAlignment.MiddleLeft,Cursor=Cursors.Hand,AutoEllipsis=true};
+   var item=new Label{Text="• "+t.Name+"  ("+t.Variables.Count+")",Location=new Point(6,y),Size=new Size(166,28),ForeColor=cur?Theme.Cyan:Theme.Stage(120,102,92,180,195,222),BackColor=Color.Transparent,Font=new Font("Microsoft YaHei UI",8.8f,cur?FontStyle.Bold:FontStyle.Regular),TextAlign=ContentAlignment.MiddleLeft,Cursor=Cursors.Hand,AutoEllipsis=true};
    var tt=t;
    item.MouseEnter+=(ss,ee)=>{item.ForeColor=Theme.Cyan;if(gvarSubTimer!=null)gvarSubTimer.Stop();};
-   item.MouseLeave+=(ss,ee)=>{if(!string.Equals(selectedVarTableName,tt.Name,StringComparison.OrdinalIgnoreCase))item.ForeColor=Color.FromArgb(120,102,92);};
+   item.MouseLeave+=(ss,ee)=>{if(!string.Equals(selectedVarTableName,tt.Name,StringComparison.OrdinalIgnoreCase))item.ForeColor=Theme.Stage(120,102,92,180,195,222);};
    item.Click+=(ss,ee)=>{selectedVarTableName=tt.Name;BindGlobalVars();if(gvarPanel!=null)ShowPage(gvarPanel);};
    sub.Controls.Add(item);y+=30;
   }
@@ -234,17 +304,30 @@ public class MainForm:Form {
  void ShowPage(Panel p){
   if(p==null)return;
   if(currentPage==p&&p.Visible){p.BringToFront();UpdateNavSelection();return;}
-  // 必须让页面完成一次完整布局（ResumeLayout(false) 会跳过 Dock=Fill 子控件的布局，导致表格不显示）。
+  if(pageAnimTimer!=null){try{pageAnimTimer.Stop();pageAnimTimer.Dispose();}catch{}pageAnimTimer=null;}
+  if(pageAnimTarget!=null){try{pageAnimTarget.Region=null;}catch{}pageAnimTarget=null;}
+  // 必须让页面完成一次完整布局，之后再用 Region 从中心向外圆形揭示。
   for(int i=0;i<pages.Count;i++)pages[i].Visible=(pages[i]==p);
   currentPage=p;
   p.PerformLayout();
   p.BringToFront();
   UpdateNavSelection();
- }
- void UpdateNavSelection(){foreach(var kv in navMap)kv.Value.Selected=(currentPage==kv.Key);}
+  if(!IsHandleCreated||p.ClientSize.Width<10||p.ClientSize.Height<10)return;
+  pageAnimTarget=p;int step=0;int total=18;int w=p.ClientSize.Width,h=p.ClientSize.Height;
+  var t=new Timer{Interval=15};pageAnimTimer=t;
+  t.Tick+=(s,e)=>{
+   if(pageAnimTarget!=p){t.Stop();t.Dispose();return;}
+   step++;float k=Math.Min(1f,step/(float)total);
+   float ease=1f-(float)Math.Pow(1f-k,3f);
+   int rw=Math.Max(2,(int)(w*ease)),rh=Math.Max(2,(int)(h*ease));int x=(w-rw)/2,y=(h-rh)/2;
+   try{using(var path=new System.Drawing.Drawing2D.GraphicsPath()){path.AddEllipse(x,y,rw,rh);var old=p.Region;var reg=new Region(path);p.Region=reg;if(old!=null)old.Dispose();}}catch{}
+   if(k>=1f){t.Stop();t.Dispose();try{p.Region=null;}catch{};if(pageAnimTimer==t)pageAnimTimer=null;if(pageAnimTarget==p)pageAnimTarget=null;}
+  };
+  t.Start();
+ } void UpdateNavSelection(){foreach(var kv in navMap)kv.Value.Selected=(currentPage==kv.Key);}
  RoundedPanel InputHost(TextBox tb,int width,int height){
   var host=new RoundedPanel{Width=width,Height=height,Fill=Theme.Input,BorderColor=Theme.Border,Radius=10,Margin=new Padding(5,3,5,3)};
-  tb.BorderStyle=BorderStyle.None;tb.BackColor=Theme.Input;tb.ForeColor=Theme.Text;tb.Font=new Font("Microsoft YaHei UI",9.2f);
+  tb.BorderStyle=BorderStyle.None;tb.BackColor=Theme.Input;tb.ForeColor=Theme.IsDark?Color.White:Theme.Text;tb.Font=new Font("Microsoft YaHei UI",9.2f);
   int th=tb.PreferredHeight;tb.Location=new Point(11,Math.Max(0,(height-th)/2));tb.Width=Math.Max(20,width-22);tb.Anchor=AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Top;
   host.Controls.Add(tb);
   host.Resize+=(s,e)=>{tb.Width=Math.Max(20,host.Width-22);};
@@ -275,7 +358,7 @@ public class MainForm:Form {
   grid.Columns.Add(new DataGridViewTextBoxColumn{Name="Status",HeaderText="状态",FillWeight=55,ReadOnly=true});
   grid.Columns.Add(new DataGridViewTextBoxColumn{Name="Usage",HeaderText="使用情况（只读）",FillWeight=180,ReadOnly=true});
   grid.Columns.Add(new DataGridViewTextBoxColumn{Name="Comment",HeaderText="地址注释（可直接编辑）",FillWeight=260,ReadOnly=false});
-  grid.Columns[0].DefaultCellStyle.ForeColor=Color.FromArgb(60,88,135);grid.Columns[0].DefaultCellStyle.Font=new Font("Microsoft YaHei UI",9.25f,FontStyle.Bold);
+  grid.Columns[0].DefaultCellStyle.ForeColor=Theme.Stage(60,88,135,191,219,254);grid.Columns[0].DefaultCellStyle.Font=new Font("Microsoft YaHei UI",9.25f,FontStyle.Bold);
   grid.Columns[1].DefaultCellStyle.Font=new Font("Microsoft YaHei UI",9.25f,FontStyle.Bold);grid.Columns[1].DefaultCellStyle.Alignment=DataGridViewContentAlignment.MiddleCenter;
   grid.Columns[2].DefaultCellStyle.ForeColor=Theme.Muted;
   grid.CellValueNeeded+=(s,e)=>{
@@ -289,8 +372,8 @@ public class MainForm:Form {
   };
   grid.CellFormatting+=(s,e)=>{
    if(e.RowIndex<0)return;List<AddressListRow> view;if(!addressView.TryGetValue(grid,out view)||e.RowIndex>=view.Count)return;
-   var row=view[e.RowIndex];if(row.Status=="匿名")e.CellStyle.BackColor=Color.FromArgb(250,241,236);
-   if(e.ColumnIndex==1){if(row.Status=="已用")e.CellStyle.ForeColor=Color.FromArgb(55,120,95);else if(row.Status=="匿名")e.CellStyle.ForeColor=Color.FromArgb(125,95,165);else e.CellStyle.ForeColor=Color.FromArgb(125,105,94);}
+   var row=view[e.RowIndex];if(row.Status=="匿名")e.CellStyle.BackColor=Theme.Stage(250,241,236,18,20,38);
+   if(e.ColumnIndex==1){if(row.Status=="已用")e.CellStyle.ForeColor=Theme.Stage(55,120,95,103,232,249);else if(row.Status=="匿名")e.CellStyle.ForeColor=Theme.Stage(125,95,165,167,139,250);else e.CellStyle.ForeColor=Theme.Stage(125,105,94,134,239,172);}
   };
   mode.SelectedIndexChanged+=(s,e)=>{if(addressRows.ContainsKey(grid))ApplyAddressFilter(grid);};
   panel.Controls.Add(grid);panel.Controls.Add(bar);panel.Controls.Add(summary);panel.Controls.Add(hint);var page=Page(title,panel);
@@ -624,7 +707,7 @@ public class MainForm:Form {
    status.Text="已更新 "+DateTime.Now.ToString("HH:mm:ss")+"  |  "+(watch.Checked?"每2秒检查文件变化":"自动复查已暂停")+"  |  结果为静态候选，需人工核对执行条件。";
   }catch(Exception ex){signature="";status.Text="读取失败，旧结果已失效："+ex.Message;coverage.Text="读取失败 / 不得据此判断地址占用";coverage.ForeColor=Theme.Red;findings.DataSource=null;symbols.DataSource=null;gvars.DataSource=null;stats.DataSource=null;dmap.DataSource=null;hdmap.DataSource=null;cdmap.DataSource=null;tdmap.DataSource=null;cmap.DataSource=null;tmap.DataSource=null;mmap.DataSource=null;hmmap.DataSource=null;addressRows.Clear();addrInfo.Text="读取失败 / 不得据此判断地址容量";foreach(var label in addressSummaries.Values)label.Text="读取失败，地址统计不可用";}
   finally{busy=false;}
- } void ShowFindings(){string q=filter.Text.Trim();findings.DataSource=result.Findings.Where(f=>q==""||string.Join(" ",new[]{f.Level,f.Kind,f.Address,f.Location,f.Detail}).IndexOf(q,StringComparison.OrdinalIgnoreCase)>=0).ToList();Translate(findings,new[]{"级别","类型","地址","位置","详情"});if(findings.Columns.Count==5){findings.Columns[0].FillWeight=35;findings.Columns[1].FillWeight=65;findings.Columns[2].FillWeight=65;findings.Columns[3].FillWeight=130;findings.Columns[4].FillWeight=180;}foreach(DataGridViewRow row in findings.Rows){var f=row.DataBoundItem as Finding;if(f!=null)row.DefaultCellStyle.ForeColor=f.Level=="高"?Theme.Red:f.Level=="未覆盖"?Theme.Yellow:Color.FromArgb(75,62,54);}}
+ } void ShowFindings(){string q=filter.Text.Trim();findings.DataSource=result.Findings.Where(f=>q==""||string.Join(" ",new[]{f.Level,f.Kind,f.Address,f.Location,f.Detail}).IndexOf(q,StringComparison.OrdinalIgnoreCase)>=0).ToList();Translate(findings,new[]{"级别","类型","地址","位置","详情"});if(findings.Columns.Count==5){findings.Columns[0].FillWeight=35;findings.Columns[1].FillWeight=65;findings.Columns[2].FillWeight=65;findings.Columns[3].FillWeight=130;findings.Columns[4].FillWeight=180;}foreach(DataGridViewRow row in findings.Rows){var f=row.DataBoundItem as Finding;if(f!=null)row.DefaultCellStyle.ForeColor=f.Level=="高"?Theme.Red:f.Level=="未覆盖"?Theme.Yellow:Theme.Stage(75,62,54,205,220,242);}}
  static void Translate(DataGridView g,string[] names){for(int i=0;i<g.Columns.Count&&i<names.Length;i++)g.Columns[i].HeaderText=names[i];}
  void SaveReport(){
   EnsureValid();SaveReportAuto("地址检查报告.csv","检查报告");
@@ -634,7 +717,12 @@ public static class Program {
  [STAThread] public static int Main(string[] args){
   if(args.Length>0&&args[0]=="--self-test")return Tests.Run();
   if(args.Length>=3&&args[0]=="--report"){try{var r=Engine.Analyze(args[1],args.Skip(3),"");Engine.Report(r,args[2]);Console.WriteLine("Symbols="+r.Symbols.Count+" Blocks="+r.Blocks.Count+" Findings="+r.Findings.Count);return 0;}catch(Exception ex){Console.Error.WriteLine(ex.Message);return 1;}}
-  Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);Application.Run(new MainForm());return 0;
+  try{string cp=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"settings.xml");if(File.Exists(cp))using(var st=File.OpenRead(cp)){var s=(Settings)new XmlSerializer(typeof(Settings)).Deserialize(st);Theme.SetMode(s.DarkMode);}}catch{Theme.SetMode(false);}
+  bool themeFade=false;int fx=0,fy=0,fw=0,fh=0;
+  if(args.Length>=6&&args[0]=="--theme-fade"){themeFade=true;int.TryParse(args[2],out fx);int.TryParse(args[3],out fy);int.TryParse(args[4],out fw);int.TryParse(args[5],out fh);}
+  Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+  var form=new MainForm();if(themeFade&&fw>300&&fh>300){form.StartPosition=FormStartPosition.Manual;form.Location=new Point(fx,fy);form.Size=new Size(fw,fh);}
+  Application.Run(form);return 0;
  }
 }
 }

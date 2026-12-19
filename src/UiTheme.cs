@@ -10,24 +10,38 @@ using System.Text;
 namespace PLCGuard {
 public static class Theme {
  // Venust-inspired warm light editorial palette: cream paper, charcoal ink, coral bloom, cobalt and iris accents.
- public static readonly Color Bg=Color.FromArgb(247,242,234);
- public static readonly Color BgSoft=Color.FromArgb(252,248,242);
- public static readonly Color Card=Color.FromArgb(255,253,248);
- public static readonly Color Card2=Color.FromArgb(250,243,235);
- public static readonly Color Input=Color.FromArgb(255,250,244);
- public static readonly Color Border=Color.FromArgb(232,217,203);
- public static readonly Color BorderSoft=Color.FromArgb(242,232,221);
- public static readonly Color Text=Color.FromArgb(52,41,36);
- public static readonly Color Muted=Color.FromArgb(125,105,94);
- public static readonly Color Dim=Color.FromArgb(170,150,136);
- public static readonly Color Cyan=Color.FromArgb(217,101,82);
- public static readonly Color Blue=Color.FromArgb(74,111,165);
- public static readonly Color Violet=Color.FromArgb(139,107,177);
- public static readonly Color Green=Color.FromArgb(70,138,104);
- public static readonly Color Yellow=Color.FromArgb(190,134,51);
- public static readonly Color Red=Color.FromArgb(197,76,76);
- public static readonly Color Hover=Color.FromArgb(247,232,220);
- public static Color Alpha(Color c,int alpha){return Color.FromArgb(alpha,c.R,c.G,c.B);}
+ public static bool IsDark=false;
+ public static Color Bg=Theme.Stage(247,242,234,9,15,28);
+ public static Color BgSoft=Color.FromArgb(252,248,242);
+ public static Color Card=Color.FromArgb(255,253,248);
+ public static Color Card2=Theme.Stage(250,243,235,18,32,54);
+ public static Color Input=Theme.Stage(255,250,244,16,26,46);
+ public static Color Border=Theme.Stage(232,217,203,37,55,86);
+ public static Color BorderSoft=Color.FromArgb(242,232,221);
+ public static Color Text=Color.FromArgb(52,41,36);
+ public static Color Muted=Color.FromArgb(125,105,94);
+ public static Color Dim=Color.FromArgb(170,150,136);
+ public static Color Cyan=Color.FromArgb(217,101,82);
+ public static Color Blue=Color.FromArgb(74,111,165);
+ public static Color Violet=Color.FromArgb(139,107,177);
+ public static Color Green=Color.FromArgb(70,138,104);
+ public static Color Yellow=Color.FromArgb(190,134,51);
+ public static Color Red=Color.FromArgb(197,76,76);
+ public static Color Hover=Color.FromArgb(247,232,220);
+ // 取浅色/深色两套值：Spline 风格深色模式＝近黑蓝底、玻璃卡片、电光紫/蓝/青点缀。
+ public static Color Stage(int lr,int lg,int lb,int dr,int dg,int db){return IsDark?Color.FromArgb(dr,dg,db):Color.FromArgb(lr,lg,lb);}
+ public static void SetMode(bool dark){
+  IsDark=dark;
+  if(dark){
+   Bg=Color.FromArgb(8,9,18);BgSoft=Color.FromArgb(11,13,26);Card=Color.FromArgb(17,19,34);Card2=Color.FromArgb(22,25,45);Input=Color.FromArgb(12,14,28);
+   Border=Color.FromArgb(45,48,82);BorderSoft=Color.FromArgb(30,33,58);Text=Color.FromArgb(238,241,255);Muted=Color.FromArgb(160,170,205);Dim=Color.FromArgb(98,108,148);
+   Cyan=Color.FromArgb(139,124,255);Blue=Color.FromArgb(86,134,255);Violet=Color.FromArgb(219,104,255);Green=Color.FromArgb(74,222,160);Yellow=Color.FromArgb(251,191,36);Red=Color.FromArgb(251,113,133);Hover=Color.FromArgb(26,30,56);
+  }else{
+   Bg=Theme.Stage(247,242,234,9,15,28);BgSoft=Color.FromArgb(252,248,242);Card=Color.FromArgb(255,253,248);Card2=Theme.Stage(250,243,235,18,32,54);Input=Theme.Stage(255,250,244,16,26,46);
+   Border=Theme.Stage(232,217,203,37,55,86);BorderSoft=Color.FromArgb(242,232,221);Text=Color.FromArgb(52,41,36);Muted=Color.FromArgb(125,105,94);Dim=Color.FromArgb(170,150,136);
+   Cyan=Color.FromArgb(217,101,82);Blue=Color.FromArgb(74,111,165);Violet=Color.FromArgb(139,107,177);Green=Color.FromArgb(70,138,104);Yellow=Color.FromArgb(190,134,51);Red=Color.FromArgb(197,76,76);Hover=Color.FromArgb(247,232,220);
+  }
+ } public static Color Alpha(Color c,int alpha){return Color.FromArgb(alpha,c.R,c.G,c.B);}
  public static Color Blend(Color a,Color b,float t){
   if(t<0)t=0;if(t>1)t=1;
   return Color.FromArgb((int)(a.A+(b.A-a.A)*t),(int)(a.R+(b.R-a.R)*t),(int)(a.G+(b.G-a.G)*t),(int)(a.B+(b.B-a.B)*t));
@@ -91,9 +105,9 @@ public class RoundedButton : Button {
     using(var br=new LinearGradientBrush(new Rectangle(0,0,Math.Max(2,Width),Math.Max(2,Height)),a,b,0f))g.FillPath(br,path);
     using(var p=new Pen(Color.FromArgb((int)(120*hover),255,255,255),1f))g.DrawPath(p,path);
    }else{
-    Color fill=Theme.Blend(Color.FromArgb(255,250,244),Color.FromArgb(249,235,223),hover);
+    Color fill=Theme.Blend(Theme.Stage(255,250,244,16,26,46),Theme.Stage(249,235,223,23,39,66),hover);
     using(var br=new SolidBrush(fill))g.FillPath(br,path);
-    using(var p=new Pen(Theme.Blend(Color.FromArgb(232,217,203),Theme.Alpha(Theme.Cyan,150),hover),1.1f))g.DrawPath(p,path);
+    using(var p=new Pen(Theme.Blend(Theme.Stage(232,217,203,37,55,86),Theme.Alpha(Theme.Cyan,150),hover),1.1f))g.DrawPath(p,path);
    }
    if(mouseDown){using(var br=new SolidBrush(Color.FromArgb(26,0,0,0)))g.FillPath(br,path);}
   }
@@ -129,6 +143,25 @@ public class BufferedPanel : Panel {
   SetStyle(ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint|ControlStyles.ResizeRedraw|ControlStyles.UserPaint,true);
   UpdateStyles();
  }
+}
+// 页面切换时覆盖在 pageHost 上的旧页面快照，用透明度做交叉淡化，过渡更像现代桌面应用。
+public class PageFadeOverlay : Control {
+ public Image Picture; public float Opacity=1f;
+ public PageFadeOverlay(){
+  SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw|ControlStyles.SupportsTransparentBackColor,true);
+  BackColor=Color.Transparent;
+ }
+ protected override void OnPaintBackground(PaintEventArgs e){}
+ protected override void OnPaint(PaintEventArgs e){
+  if(Picture==null)return;
+  try{
+   using(var ia=new System.Drawing.Imaging.ImageAttributes()){
+    var cm=new System.Drawing.Imaging.ColorMatrix();cm.Matrix33=Math.Max(0f,Math.Min(1f,Opacity));ia.SetColorMatrix(cm);
+    e.Graphics.DrawImage(Picture,new Rectangle(0,0,Width,Height),0,0,Picture.Width,Picture.Height,GraphicsUnit.Pixel,ia);
+   }
+  }catch{}
+ }
+ protected override void Dispose(bool disposing){if(disposing&&Picture!=null){try{Picture.Dispose();}catch{}Picture=null;}base.Dispose(disposing);}
 }
 
 public class GradientLabel : Label {
@@ -177,7 +210,7 @@ public class SidebarPanel : Panel {
   var g=e.Graphics;
   var rect=ClientRectangle;
   if(rect.Width<=0||rect.Height<=0)return;
-  using(var br=new LinearGradientBrush(rect,Color.FromArgb(253,248,241),Color.FromArgb(244,235,225),90f))g.FillRectangle(br,rect);
+  using(var br=new LinearGradientBrush(rect,Theme.Stage(253,248,241,11,18,35),Theme.Stage(244,235,225,5,9,18),90f))g.FillRectangle(br,rect);
   Theme.Glow(g,Width*0.32f,62,300,Theme.Alpha(Theme.Cyan,34));
   Theme.Glow(g,Width*0.9f,Height*0.78f,420,Theme.Alpha(Theme.Violet,26));
   using(var pen=new Pen(Theme.Border,1f))g.DrawLine(pen,Width-1,0,Width-1,Height);
@@ -194,10 +227,10 @@ public class HeroPanel : Panel {
   var g=e.Graphics;
   var rect=ClientRectangle;
   if(rect.Width<=0||rect.Height<=0)return;
-  using(var br=new LinearGradientBrush(rect,Color.FromArgb(255,251,244),Color.FromArgb(247,238,228),0f))g.FillRectangle(br,rect);
+  using(var br=new LinearGradientBrush(rect,Theme.Stage(255,251,244,14,24,46),Theme.Stage(247,238,228,8,14,27),0f))g.FillRectangle(br,rect);
   Theme.Glow(g,Width-130,6,420,Theme.Alpha(Theme.Cyan,46));
   Theme.Glow(g,240,Height+70,460,Theme.Alpha(Theme.Violet,36));
-  using(var dot=new SolidBrush(Theme.Alpha(Color.FromArgb(120,90,70),24))){
+  using(var dot=new SolidBrush((Theme.IsDark?Theme.Alpha(Color.White,12):Theme.Alpha(Color.FromArgb(120,90,70),24)))){
    for(int y=18;y<Height;y+=28)for(int x=22;x<Width;x+=28)g.FillEllipse(dot,x,y,1.3f,1.3f);
   }
   using(var line=new LinearGradientBrush(new Rectangle(0,0,Math.Max(2,Width),3),Theme.Alpha(Theme.Cyan,120),Theme.Alpha(Theme.Violet,90),0f)){
@@ -244,8 +277,8 @@ public class ToggleSwitch : Control {
   var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
   var track=new Rectangle(0,4,40,20);
   using(var path=Theme.RoundRect(track,10f)){
-   Color a=Theme.Blend(Color.FromArgb(221,207,193),Theme.Cyan,slide);
-   Color b=Theme.Blend(Color.FromArgb(221,207,193),Theme.Blue,slide);
+   Color a=Theme.Blend(Theme.Stage(221,207,193,32,45,70),Theme.Cyan,slide);
+   Color b=Theme.Blend(Theme.Stage(221,207,193,32,45,70),Theme.Blue,slide);
    using(var br=new LinearGradientBrush(track,a,b,0f))g.FillPath(br,path);
    if(over)using(var pen=new Pen(Theme.Alpha(Theme.Cyan,110),1f))g.DrawPath(pen,path);
   }
@@ -280,17 +313,17 @@ public class NavButton : Control {
   if(rect.Width<6||rect.Height<6)return;
   using(var path=Theme.RoundRect(rect,11f)){
    if(selected){
-    using(var br=new SolidBrush(Color.FromArgb(250,230,220)))g.FillPath(br,path);
-    using(var pen=new Pen(Color.FromArgb(238,191,176),1f))g.DrawPath(pen,path);
+    using(var br=new SolidBrush(Theme.Stage(250,230,220,18,40,66)))g.FillPath(br,path);
+    using(var pen=new Pen(Theme.Stage(238,191,176,44,93,128),1f))g.DrawPath(pen,path);
    }else if(hover>0.01f){
-    using(var br=new SolidBrush(Theme.Blend(Color.FromArgb(247,242,234),Color.FromArgb(249,233,221),hover)))g.FillPath(br,path);
+    using(var br=new SolidBrush(Theme.Blend(Theme.Stage(247,242,234,9,15,28),Theme.Stage(249,233,221,19,32,56),hover)))g.FillPath(br,path);
    }
   }
   if(selected)using(var bar=new SolidBrush(Theme.Cyan))using(var bp=Theme.RoundRect(new RectangleF(1,9,3,Height-18),1.5f))g.FillPath(bar,bp);
   var badgeRect=new Rectangle(9,(Height-26)/2,26,26);
   using(var bp=Theme.RoundRect(badgeRect,8f)){
    if(selected)using(var br=new LinearGradientBrush(badgeRect,Theme.Cyan,Theme.Blue,45f))g.FillPath(br,bp);
-   else using(var br=new SolidBrush(Color.FromArgb(250,243,235)))g.FillPath(br,bp);
+   else using(var br=new SolidBrush(Theme.Stage(250,243,235,18,32,54)))g.FillPath(br,bp);
    if(!selected)using(var pen=new Pen(Theme.Border,1f))g.DrawPath(pen,bp);
   }
   using(var sf=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap}){
@@ -298,7 +331,7 @@ public class NavButton : Control {
    using(var br=new SolidBrush(selected?Color.White:Theme.Muted))g.DrawString(Badge,f,br,badgeRect,sf);
    f.Dispose();
   }
-  TextRenderer.DrawText(g,Text,Font,new Rectangle(44,0,Math.Max(1,Width-50),Height),selected?Theme.Cyan:(hover>0.5f?Theme.Text:Theme.Muted),TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
+  TextRenderer.DrawText(g,Text,Font,new Rectangle(44,0,Math.Max(1,Width-50),Height),selected?(Theme.IsDark?Color.White:Theme.Cyan):(hover>0.5f?Theme.Text:Theme.Muted),TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
  }
  protected override void OnKeyDown(KeyEventArgs e){
   if(e.KeyCode==Keys.Enter||e.KeyCode==Keys.Space){OnClick(EventArgs.Empty);e.Handled=true;}
@@ -312,10 +345,10 @@ public class DarkMenuColors : ProfessionalColorTable {
  public override Color ImageMarginGradientBegin{get{return Theme.Card;}}
  public override Color ImageMarginGradientMiddle{get{return Theme.Card;}}
  public override Color ImageMarginGradientEnd{get{return Theme.Card;}}
- public override Color MenuItemSelected{get{return Color.FromArgb(250,230,220);}}
- public override Color MenuItemSelectedGradientBegin{get{return Color.FromArgb(250,230,220);}}
- public override Color MenuItemSelectedGradientEnd{get{return Color.FromArgb(250,230,220);}}
- public override Color MenuItemBorder{get{return Color.FromArgb(232,217,203);}}
+ public override Color MenuItemSelected{get{return Theme.Stage(250,230,220,18,40,66);}}
+ public override Color MenuItemSelectedGradientBegin{get{return Theme.Stage(250,230,220,18,40,66);}}
+ public override Color MenuItemSelectedGradientEnd{get{return Theme.Stage(250,230,220,18,40,66);}}
+ public override Color MenuItemBorder{get{return Theme.Stage(232,217,203,37,55,86);}}
  public override Color MenuBorder{get{return Theme.Border;}}
  public override Color SeparatorDark{get{return Theme.BorderSoft;}}
  public override Color SeparatorLight{get{return Theme.BorderSoft;}}
@@ -414,7 +447,7 @@ public class DarkScrollBar : Control {
  public int Value{get{return value;}}
  public DarkScrollBar(){
   SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);
-  BackColor=Color.FromArgb(247,238,228);TabStop=false;Width=SystemInformation.VerticalScrollBarWidth;
+  BackColor=Theme.Stage(247,238,228,8,14,27);TabStop=false;Width=SystemInformation.VerticalScrollBarWidth;
  }
  public void SetState(int min,int max,int largeChange,int current){
   if(min<0)min=0;if(max<min)max=min;if(largeChange<1)largeChange=1;if(current<min)current=min;if(current>max)current=max;
@@ -445,14 +478,14 @@ public class DarkScrollBar : Control {
  }
  protected override void OnPaint(PaintEventArgs e){
   var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
-  using(var bg=new SolidBrush(Color.FromArgb(247,238,228)))g.FillRectangle(bg,ClientRectangle);
+  using(var bg=new SolidBrush(Theme.Stage(247,238,228,8,14,27)))g.FillRectangle(bg,ClientRectangle);
   var track=TrackRect;
-  using(var tp=Theme.RoundRect(track,4f))using(var br=new SolidBrush(Color.FromArgb(238,228,217)))g.FillPath(br,tp);
+  using(var tp=Theme.RoundRect(track,4f))using(var br=new SolidBrush(Theme.Stage(238,228,217,18,29,50)))g.FillPath(br,tp);
   if(maximum<=minimum)return;
   var thumb=ThumbRect;
   using(var path=Theme.RoundRect(thumb,4f)){
-   Color a=over||dragging?Theme.Cyan:Color.FromArgb(206,187,170);
-   Color b=over||dragging?Theme.Blue:Color.FromArgb(183,160,144);
+   Color a=over||dragging?Theme.Cyan:Theme.Stage(206,187,170,50,80,112);
+   Color b=over||dragging?Theme.Blue:Theme.Stage(183,160,144,38,62,94);
    using(var br=new LinearGradientBrush(thumb,a,b,90f))g.FillPath(br,path);
   }
  }
@@ -555,7 +588,7 @@ public class FastGrid : DataGridView {
  protected override void OnSizeChanged(EventArgs e){base.OnSizeChanged(e);ThemeScrollbars();}
  protected override void OnCellFormatting(DataGridViewCellFormattingEventArgs e){
   base.OnCellFormatting(e);
-  if(e.RowIndex>=0&&e.RowIndex==hoverRow)e.CellStyle.BackColor=Color.FromArgb(250,238,228);
+  if(e.RowIndex>=0&&e.RowIndex==hoverRow)e.CellStyle.BackColor=Theme.Stage(250,238,228,19,32,57);
  }
 }
 // 表格只读文字局部选择：用原生只读 TextBox 覆盖单元格，拖选、蓝色高亮、Ctrl+C 全部由 Windows 原生文本控件完成（和浏览器/记事本选中文字一致）。
@@ -699,12 +732,12 @@ public static class ImeHalfWidthFixer {
      System.Threading.Thread.Sleep(200);IntPtr cur=GetKeyboardLayout(tid);
      LogFix("temporary en-US hkl="+hklUS+" nowHkl=0x"+cur.ToInt64().ToString("X"));
      if((cur.ToInt64()&0xFFFF)==0x0409){
-      System.Threading.Thread.Sleep(300); // 英文状态共保持约 0.5 秒
+      System.Threading.Thread.Sleep(1500); // 给输入法足够时间真正切换并刷新全/半角状态；太快会出现要点两次才生效
       IntPtr restore=original!=IntPtr.Zero?original:hklCN;
       if(restore!=IntPtr.Zero&&PostMessageW(target,0x0050,IntPtr.Zero,restore)){
-       System.Threading.Thread.Sleep(250);IntPtr back=GetKeyboardLayout(tid);
+       System.Threading.Thread.Sleep(350);IntPtr back=GetKeyboardLayout(tid);
        LogFix("restored original hkl=0x"+back.ToInt64().ToString("X"));
-       if((back.ToInt64()&0xFFFF)==(restore.ToInt64()&0xFFFF)){changed++;detail="已临时切英文 0.5 秒并切回中文输入法";}
+       if((back.ToInt64()&0xFFFF)==(restore.ToInt64()&0xFFFF)){changed++;detail="已临时切英文约 1.7 秒并切回中文输入法";}
       }
      }
     }
