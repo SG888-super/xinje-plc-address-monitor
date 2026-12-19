@@ -100,6 +100,53 @@ static class Program
 
     // 进程内同步：把修改写入 %TEMP%\XdpMemTask.txt，向 XDPPro 注入原生引导 DLL，
     // 由引导 DLL 在 XDPPro 的 CLR2 默认 AppDomain 里运行 XdpMemAgent.exe，直接调用 RegResourceManager/注释控制器的写入方法。
+    static bool TrySaveXdpProject(IntPtr main, out string error)
+    {
+        error = "";
+        try
+        {
+            uint pid; GetWindowThreadProcessId(main, out pid);
+            if (pid == 0) { error = "NO_XDPPRO_PID"; return false; }
+            string result = Path.Combine(Path.GetTempPath(), "XdpSaveResult.txt");
+            try { File.Delete(result); } catch { }
+            string dll = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "XdpMemSaveBootstrap2.dll");
+            if (!File.Exists(dll)) { error = "NO_SAVE_BOOTSTRAP"; return false; }
+            IntPtr hp = OpenProcessX(0x1F0FFF, false, (int)pid);
+            if (hp == IntPtr.Zero) { error = "OpenProcess:" + Marshal.GetLastWin32Error(); return false; }
+            byte[] pathBytes = Encoding.Unicode.GetBytes(dll + "\0");
+            IntPtr mem = VirtualAllocExX(hp, IntPtr.Zero, (uint)pathBytes.Length, 0x3000, 0x04);
+            if (mem == IntPtr.Zero) { error = "VirtualAllocEx:" + Marshal.GetLastWin32Error(); CloseHandleX(hp); return false; }
+            IntPtr written;
+            if (!WriteProcessMemoryX(hp, mem, pathBytes, (uint)pathBytes.Length, out written)) { error = "WriteProcessMemory:" + Marshal.GetLastWin32Error(); CloseHandleX(hp); return false; }
+            IntPtr load = GetProcAddressX(GetModuleHandleX("kernel32.dll"), "LoadLibraryW");
+            uint tid; IntPtr th = CreateRemoteThreadX(hp, IntPtr.Zero, 0, load, mem, 0, out tid);
+            if (th == IntPtr.Zero) { error = "CreateRemoteThread:" + Marshal.GetLastWin32Error(); CloseHandleX(hp); return false; }
+            WaitForSingleObjectX(th, 3000);
+            uint remoteBase; GetExitCodeThreadX(th, out remoteBase); CloseHandleX(th);
+            IntPtr localBase = LoadLibraryX(dll);
+            IntPtr localRun = GetProcAddressX(localBase, "RunWorker");
+            if (remoteBase == 0 || localBase == IntPtr.Zero || localRun == IntPtr.Zero) { error = "BOOTSTRAP_EXPORT_FAIL"; CloseHandleX(hp); return false; }
+            IntPtr remoteRun = (IntPtr)((long)(uint)remoteBase + ((long)localRun - (long)localBase));
+            uint tid2; IntPtr th2 = CreateRemoteThreadX(hp, IntPtr.Zero, 0, remoteRun, IntPtr.Zero, 0, out tid2);
+            if (th2 == IntPtr.Zero) { error = "CreateRemoteThreadWorker:" + Marshal.GetLastWin32Error(); CloseHandleX(hp); return false; }
+            WaitForSingleObjectX(th2, 3000); CloseHandleX(th2); CloseHandleX(hp);
+            for (int i = 0; i < 100; i++)
+            {
+                if (File.Exists(result))
+                {
+                    string r = File.ReadAllText(result, Encoding.UTF8).Trim();
+                    try { File.Delete(result); } catch { }
+                    if (r.StartsWith("OK")) { LogSync("SAVE OK " + r); return true; }
+                    error = r; LogSync("SAVE FAIL " + r); return false;
+                }
+                Thread.Sleep(80);
+            }
+            error = "SAVE_TIMEOUT";
+            return false;
+        }
+        catch (Exception ex) { error = ex.Message; return false; }
+    }
+
     static bool TryMemorySync(IntPtr main, IEnumerable<KeyValuePair<string, string>> changes, out string error)
     {
         error = "";
@@ -156,7 +203,7 @@ static class Program
     static int Main(string[] args)
     {
         try { SetProcessDPIAware(); } catch { }
-        string project = null, address = null, valueFile = null, batchFile = null;
+        string project = null, address = null, valueFile = null, batchFile = null; bool saveProject = false;
         IntPtr main = IntPtr.Zero;
         for (int i = 0; i < args.Length; i++)
         {
@@ -164,6 +211,7 @@ static class Program
             else if (args[i] == "--address" && i + 1 < args.Length) address = args[++i];
             else if (args[i] == "--value-file" && i + 1 < args.Length) valueFile = args[++i];
             else if (args[i] == "--batch-file" && i + 1 < args.Length) batchFile = args[++i];
+            else if (args[i] == "--save-project") saveProject = true;
             else if (args[i] == "--main" && i + 1 < args.Length) { long h; long.TryParse(args[++i], out h); main = new IntPtr(h); }
         }
         if (main == IntPtr.Zero) main = FindMainWindow(project);
@@ -171,6 +219,13 @@ static class Program
         {
             Console.WriteLine("NO_XDPPRO");
             return 2;
+        }
+        if (saveProject)
+        {
+            string saveErr;
+            if (TrySaveXdpProject(main, out saveErr)) { Console.WriteLine("OK"); return 0; }
+            Console.WriteLine("SAVE_FAILED: " + saveErr);
+            return 5;
         }
         if (!string.IsNullOrEmpty(batchFile)) return RunBatch(main, project, batchFile);
         if (string.IsNullOrEmpty(address) || string.IsNullOrEmpty(valueFile))

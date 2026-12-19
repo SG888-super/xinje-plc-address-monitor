@@ -4,26 +4,29 @@ using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Text;
 
 namespace PLCGuard {
 public static class Theme {
- public static readonly Color Bg=Color.FromArgb(7,11,20);
- public static readonly Color BgSoft=Color.FromArgb(9,14,26);
- public static readonly Color Card=Color.FromArgb(13,22,40);
- public static readonly Color Card2=Color.FromArgb(17,28,50);
- public static readonly Color Input=Color.FromArgb(8,14,27);
- public static readonly Color Border=Color.FromArgb(30,44,72);
- public static readonly Color BorderSoft=Color.FromArgb(25,37,60);
- public static readonly Color Text=Color.FromArgb(231,238,252);
- public static readonly Color Muted=Color.FromArgb(143,160,190);
- public static readonly Color Dim=Color.FromArgb(96,113,144);
- public static readonly Color Cyan=Color.FromArgb(34,211,238);
- public static readonly Color Blue=Color.FromArgb(59,130,246);
- public static readonly Color Violet=Color.FromArgb(168,85,247);
- public static readonly Color Green=Color.FromArgb(74,222,128);
- public static readonly Color Yellow=Color.FromArgb(251,191,36);
- public static readonly Color Red=Color.FromArgb(251,113,133);
- public static readonly Color Hover=Color.FromArgb(20,33,58);
+ // Venust-inspired warm light editorial palette: cream paper, charcoal ink, coral bloom, cobalt and iris accents.
+ public static readonly Color Bg=Color.FromArgb(247,242,234);
+ public static readonly Color BgSoft=Color.FromArgb(252,248,242);
+ public static readonly Color Card=Color.FromArgb(255,253,248);
+ public static readonly Color Card2=Color.FromArgb(250,243,235);
+ public static readonly Color Input=Color.FromArgb(255,250,244);
+ public static readonly Color Border=Color.FromArgb(232,217,203);
+ public static readonly Color BorderSoft=Color.FromArgb(242,232,221);
+ public static readonly Color Text=Color.FromArgb(52,41,36);
+ public static readonly Color Muted=Color.FromArgb(125,105,94);
+ public static readonly Color Dim=Color.FromArgb(170,150,136);
+ public static readonly Color Cyan=Color.FromArgb(217,101,82);
+ public static readonly Color Blue=Color.FromArgb(74,111,165);
+ public static readonly Color Violet=Color.FromArgb(139,107,177);
+ public static readonly Color Green=Color.FromArgb(70,138,104);
+ public static readonly Color Yellow=Color.FromArgb(190,134,51);
+ public static readonly Color Red=Color.FromArgb(197,76,76);
+ public static readonly Color Hover=Color.FromArgb(247,232,220);
  public static Color Alpha(Color c,int alpha){return Color.FromArgb(alpha,c.R,c.G,c.B);}
  public static Color Blend(Color a,Color b,float t){
   if(t<0)t=0;if(t>1)t=1;
@@ -88,11 +91,11 @@ public class RoundedButton : Button {
     using(var br=new LinearGradientBrush(new Rectangle(0,0,Math.Max(2,Width),Math.Max(2,Height)),a,b,0f))g.FillPath(br,path);
     using(var p=new Pen(Color.FromArgb((int)(120*hover),255,255,255),1f))g.DrawPath(p,path);
    }else{
-    Color fill=Theme.Blend(Color.FromArgb(16,26,46),Color.FromArgb(23,39,66),hover);
+    Color fill=Theme.Blend(Color.FromArgb(255,250,244),Color.FromArgb(249,235,223),hover);
     using(var br=new SolidBrush(fill))g.FillPath(br,path);
-    using(var p=new Pen(Theme.Blend(Color.FromArgb(37,55,86),Theme.Alpha(Theme.Cyan,150),hover),1.1f))g.DrawPath(p,path);
+    using(var p=new Pen(Theme.Blend(Color.FromArgb(232,217,203),Theme.Alpha(Theme.Cyan,150),hover),1.1f))g.DrawPath(p,path);
    }
-   if(mouseDown){using(var br=new SolidBrush(Color.FromArgb(38,0,0,0)))g.FillPath(br,path);}
+   if(mouseDown){using(var br=new SolidBrush(Color.FromArgb(26,0,0,0)))g.FillPath(br,path);}
   }
   Color textColor=Primary?Color.White:Theme.Text;
   var textRect=new Rectangle(8,0,Math.Max(1,Width-16),Height);
@@ -118,6 +121,13 @@ public class RoundedPanel : Panel {
    using(var br=new SolidBrush(Fill))g.FillPath(br,path);
    if(DrawBorder)using(var pen=new Pen(BorderColor,1f))g.DrawPath(pen,path);
   }
+ }
+}
+public class BufferedPanel : Panel {
+ public BufferedPanel(){
+  DoubleBuffered=true;
+  SetStyle(ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint|ControlStyles.ResizeRedraw|ControlStyles.UserPaint,true);
+  UpdateStyles();
  }
 }
 
@@ -167,7 +177,7 @@ public class SidebarPanel : Panel {
   var g=e.Graphics;
   var rect=ClientRectangle;
   if(rect.Width<=0||rect.Height<=0)return;
-  using(var br=new LinearGradientBrush(rect,Color.FromArgb(11,18,35),Color.FromArgb(5,9,18),90f))g.FillRectangle(br,rect);
+  using(var br=new LinearGradientBrush(rect,Color.FromArgb(253,248,241),Color.FromArgb(244,235,225),90f))g.FillRectangle(br,rect);
   Theme.Glow(g,Width*0.32f,62,300,Theme.Alpha(Theme.Cyan,34));
   Theme.Glow(g,Width*0.9f,Height*0.78f,420,Theme.Alpha(Theme.Violet,26));
   using(var pen=new Pen(Theme.Border,1f))g.DrawLine(pen,Width-1,0,Width-1,Height);
@@ -184,10 +194,10 @@ public class HeroPanel : Panel {
   var g=e.Graphics;
   var rect=ClientRectangle;
   if(rect.Width<=0||rect.Height<=0)return;
-  using(var br=new LinearGradientBrush(rect,Color.FromArgb(14,24,46),Color.FromArgb(8,14,27),0f))g.FillRectangle(br,rect);
+  using(var br=new LinearGradientBrush(rect,Color.FromArgb(255,251,244),Color.FromArgb(247,238,228),0f))g.FillRectangle(br,rect);
   Theme.Glow(g,Width-130,6,420,Theme.Alpha(Theme.Cyan,46));
   Theme.Glow(g,240,Height+70,460,Theme.Alpha(Theme.Violet,36));
-  using(var dot=new SolidBrush(Theme.Alpha(Color.White,12))){
+  using(var dot=new SolidBrush(Theme.Alpha(Color.FromArgb(120,90,70),24))){
    for(int y=18;y<Height;y+=28)for(int x=22;x<Width;x+=28)g.FillEllipse(dot,x,y,1.3f,1.3f);
   }
   using(var line=new LinearGradientBrush(new Rectangle(0,0,Math.Max(2,Width),3),Theme.Alpha(Theme.Cyan,120),Theme.Alpha(Theme.Violet,90),0f)){
@@ -234,8 +244,8 @@ public class ToggleSwitch : Control {
   var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
   var track=new Rectangle(0,4,40,20);
   using(var path=Theme.RoundRect(track,10f)){
-   Color a=Theme.Blend(Color.FromArgb(32,45,70),Theme.Cyan,slide);
-   Color b=Theme.Blend(Color.FromArgb(32,45,70),Theme.Blue,slide);
+   Color a=Theme.Blend(Color.FromArgb(221,207,193),Theme.Cyan,slide);
+   Color b=Theme.Blend(Color.FromArgb(221,207,193),Theme.Blue,slide);
    using(var br=new LinearGradientBrush(track,a,b,0f))g.FillPath(br,path);
    if(over)using(var pen=new Pen(Theme.Alpha(Theme.Cyan,110),1f))g.DrawPath(pen,path);
   }
@@ -270,17 +280,17 @@ public class NavButton : Control {
   if(rect.Width<6||rect.Height<6)return;
   using(var path=Theme.RoundRect(rect,11f)){
    if(selected){
-    using(var br=new SolidBrush(Color.FromArgb(18,40,66)))g.FillPath(br,path);
-    using(var pen=new Pen(Color.FromArgb(44,93,128),1f))g.DrawPath(pen,path);
+    using(var br=new SolidBrush(Color.FromArgb(250,230,220)))g.FillPath(br,path);
+    using(var pen=new Pen(Color.FromArgb(238,191,176),1f))g.DrawPath(pen,path);
    }else if(hover>0.01f){
-    using(var br=new SolidBrush(Theme.Blend(Color.FromArgb(9,15,28),Color.FromArgb(19,32,56),hover)))g.FillPath(br,path);
+    using(var br=new SolidBrush(Theme.Blend(Color.FromArgb(247,242,234),Color.FromArgb(249,233,221),hover)))g.FillPath(br,path);
    }
   }
   if(selected)using(var bar=new SolidBrush(Theme.Cyan))using(var bp=Theme.RoundRect(new RectangleF(1,9,3,Height-18),1.5f))g.FillPath(bar,bp);
   var badgeRect=new Rectangle(9,(Height-26)/2,26,26);
   using(var bp=Theme.RoundRect(badgeRect,8f)){
    if(selected)using(var br=new LinearGradientBrush(badgeRect,Theme.Cyan,Theme.Blue,45f))g.FillPath(br,bp);
-   else using(var br=new SolidBrush(Color.FromArgb(18,32,54)))g.FillPath(br,bp);
+   else using(var br=new SolidBrush(Color.FromArgb(250,243,235)))g.FillPath(br,bp);
    if(!selected)using(var pen=new Pen(Theme.Border,1f))g.DrawPath(pen,bp);
   }
   using(var sf=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap}){
@@ -288,7 +298,7 @@ public class NavButton : Control {
    using(var br=new SolidBrush(selected?Color.White:Theme.Muted))g.DrawString(Badge,f,br,badgeRect,sf);
    f.Dispose();
   }
-  TextRenderer.DrawText(g,Text,Font,new Rectangle(44,0,Math.Max(1,Width-50),Height),selected?Color.White:(hover>0.5f?Color.FromArgb(224,234,250):Color.FromArgb(172,190,216)),TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
+  TextRenderer.DrawText(g,Text,Font,new Rectangle(44,0,Math.Max(1,Width-50),Height),selected?Theme.Cyan:(hover>0.5f?Theme.Text:Theme.Muted),TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
  }
  protected override void OnKeyDown(KeyEventArgs e){
   if(e.KeyCode==Keys.Enter||e.KeyCode==Keys.Space){OnClick(EventArgs.Empty);e.Handled=true;}
@@ -302,10 +312,10 @@ public class DarkMenuColors : ProfessionalColorTable {
  public override Color ImageMarginGradientBegin{get{return Theme.Card;}}
  public override Color ImageMarginGradientMiddle{get{return Theme.Card;}}
  public override Color ImageMarginGradientEnd{get{return Theme.Card;}}
- public override Color MenuItemSelected{get{return Color.FromArgb(23,52,82);}}
- public override Color MenuItemSelectedGradientBegin{get{return Color.FromArgb(23,52,82);}}
- public override Color MenuItemSelectedGradientEnd{get{return Color.FromArgb(23,52,82);}}
- public override Color MenuItemBorder{get{return Color.FromArgb(24,40,64);}}
+ public override Color MenuItemSelected{get{return Color.FromArgb(250,230,220);}}
+ public override Color MenuItemSelectedGradientBegin{get{return Color.FromArgb(250,230,220);}}
+ public override Color MenuItemSelectedGradientEnd{get{return Color.FromArgb(250,230,220);}}
+ public override Color MenuItemBorder{get{return Color.FromArgb(232,217,203);}}
  public override Color MenuBorder{get{return Theme.Border;}}
  public override Color SeparatorDark{get{return Theme.BorderSoft;}}
  public override Color SeparatorLight{get{return Theme.BorderSoft;}}
@@ -404,7 +414,7 @@ public class DarkScrollBar : Control {
  public int Value{get{return value;}}
  public DarkScrollBar(){
   SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);
-  BackColor=Color.FromArgb(8,14,27);TabStop=false;Width=SystemInformation.VerticalScrollBarWidth;
+  BackColor=Color.FromArgb(247,238,228);TabStop=false;Width=SystemInformation.VerticalScrollBarWidth;
  }
  public void SetState(int min,int max,int largeChange,int current){
   if(min<0)min=0;if(max<min)max=min;if(largeChange<1)largeChange=1;if(current<min)current=min;if(current>max)current=max;
@@ -435,14 +445,14 @@ public class DarkScrollBar : Control {
  }
  protected override void OnPaint(PaintEventArgs e){
   var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
-  using(var bg=new SolidBrush(Color.FromArgb(8,14,27)))g.FillRectangle(bg,ClientRectangle);
+  using(var bg=new SolidBrush(Color.FromArgb(247,238,228)))g.FillRectangle(bg,ClientRectangle);
   var track=TrackRect;
-  using(var tp=Theme.RoundRect(track,4f))using(var br=new SolidBrush(Color.FromArgb(18,29,50)))g.FillPath(br,tp);
+  using(var tp=Theme.RoundRect(track,4f))using(var br=new SolidBrush(Color.FromArgb(238,228,217)))g.FillPath(br,tp);
   if(maximum<=minimum)return;
   var thumb=ThumbRect;
   using(var path=Theme.RoundRect(thumb,4f)){
-   Color a=over||dragging?Theme.Cyan:Color.FromArgb(50,80,112);
-   Color b=over||dragging?Theme.Blue:Color.FromArgb(38,62,94);
+   Color a=over||dragging?Theme.Cyan:Color.FromArgb(206,187,170);
+   Color b=over||dragging?Theme.Blue:Color.FromArgb(183,160,144);
    using(var br=new LinearGradientBrush(thumb,a,b,90f))g.FillPath(br,path);
   }
  }
@@ -545,7 +555,7 @@ public class FastGrid : DataGridView {
  protected override void OnSizeChanged(EventArgs e){base.OnSizeChanged(e);ThemeScrollbars();}
  protected override void OnCellFormatting(DataGridViewCellFormattingEventArgs e){
   base.OnCellFormatting(e);
-  if(e.RowIndex>=0&&e.RowIndex==hoverRow)e.CellStyle.BackColor=Color.FromArgb(19,32,57);
+  if(e.RowIndex>=0&&e.RowIndex==hoverRow)e.CellStyle.BackColor=Color.FromArgb(250,238,228);
  }
 }
 // 表格只读文字局部选择：用原生只读 TextBox 覆盖单元格，拖选、蓝色高亮、Ctrl+C 全部由 Windows 原生文本控件完成（和浏览器/记事本选中文字一致）。
@@ -599,5 +609,110 @@ public class CellTextSelection {
  }
  public void Clear(){Hide();}
  public bool Copy(){return false;} // 原生 TextBox 获得焦点时 Ctrl+C 由 ShortcutsEnabled 原生处理；未激活时走整格复制
+}
+// 修复 XDPPro 输入控件被微软拼音切到“全角”后数字变成 １２３ 的问题：
+// 只清掉 XDPPro 当前编辑控件的 IME_CMODE_FULLSHAPE 位，不改系统其他程序的输入法状态。
+public static class ImeHalfWidthFixer {
+ [StructLayout(LayoutKind.Sequential)] struct RECT{public int L,T,R,B;}
+ [StructLayout(LayoutKind.Sequential)] struct GUITHREADINFO{public int cbSize;public uint flags;public IntPtr hwndActive,hwndFocus,hwndCapture,hwndMenuOwner,hwndMoveSize,hwndCaret;public RECT rcCaret;}
+ [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+ [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+ [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+ [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint tid,ref GUITHREADINFO gi);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder sb,int n);
+ delegate bool EnumProc(IntPtr h,IntPtr l);
+ [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent,EnumProc proc,IntPtr l);
+ [DllImport("imm32.dll")] static extern IntPtr ImmGetContext(IntPtr h);
+ [DllImport("imm32.dll")] static extern bool ImmReleaseContext(IntPtr h,IntPtr himc);
+ [DllImport("imm32.dll")] static extern bool ImmGetConversionStatus(IntPtr himc,out uint conv,out uint sentence);
+ [DllImport("imm32.dll")] static extern bool ImmSetConversionStatus(IntPtr himc,uint conv,uint sentence);
+ [DllImport("user32.dll")] static extern void keybd_event(byte vk,byte scan,uint flags,UIntPtr extra);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr LoadKeyboardLayoutW(string id,uint flags);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool PostMessageW(IntPtr h,uint msg,IntPtr w,IntPtr l);
+ [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint tid);
+ const uint IME_CMODE_FULLSHAPE=0x0008;
+ static void LogFix(string s){try{System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(),"ImeFix.log"),DateTime.Now.ToString("HH:mm:ss.fff")+" "+s+"\r\n",Encoding.UTF8);}catch{}}
+ static string Cls(IntPtr h){var sb=new StringBuilder(160);try{GetClassName(h,sb,160);}catch{}return sb.ToString();}
+ static bool ClearFull(IntPtr h){
+  if(h==IntPtr.Zero)return false;
+  IntPtr imc=ImmGetContext(h);if(imc==IntPtr.Zero)return false;
+  try{
+   uint conv,sent;if(!ImmGetConversionStatus(imc,out conv,out sent))return false;
+   if((conv&IME_CMODE_FULLSHAPE)==0)return true;
+   return ImmSetConversionStatus(imc,conv&~IME_CMODE_FULLSHAPE,sent);
+  }finally{ImmReleaseContext(h,imc);}
+ }
+ // 常驻守护：只检查“当前前台正是 XDPPro 且焦点在可使用 IMM 的编辑控件”时，若发现全角位已置位就清掉。
+ // 这样在用户仍停留于 XDPPro 输入框（临时单元格编辑器还没关闭）时就能恢复，而不是等切回小工具后才补救。
+ public static bool GuardTick(out string message){
+  message="";
+  IntPtr fg=GetForegroundWindow();if(fg==IntPtr.Zero)return false;
+  uint pid;uint tid=GetWindowThreadProcessId(fg,out pid);if(pid==0)return false;
+  try{var p=Process.GetProcessById((int)pid);if(!string.Equals(p.ProcessName,"XDPPro",StringComparison.OrdinalIgnoreCase))return false;}catch{return false;}
+  var gi=new GUITHREADINFO();gi.cbSize=Marshal.SizeOf(typeof(GUITHREADINFO));GetGUIThreadInfo(tid,ref gi);
+  IntPtr h=gi.hwndFocus;if(h==IntPtr.Zero)return false;
+  IntPtr imc=ImmGetContext(h);if(imc==IntPtr.Zero)return false;
+  uint conv,sent;bool ok=ImmGetConversionStatus(imc,out conv,out sent);
+  if(!ok||(conv&IME_CMODE_FULLSHAPE)==0){ImmReleaseContext(h,imc);return false;}
+  bool set=ImmSetConversionStatus(imc,conv&~IME_CMODE_FULLSHAPE,sent);
+  ImmReleaseContext(h,imc);
+  if(set){message="已自动恢复半角输入";LogFix("guard cleared focus="+h+" cls="+Cls(h));}
+  return set;
+ }
+ public static string Fix(){
+  Process[] ps=Process.GetProcessesByName("XDPPro");if(ps.Length==0){LogFix("no XDPPro");return "未找到 XDPPro 进程";}
+  IntPtr prev=GetForegroundWindow();bool any=false;int changed=0;string detail="";
+  foreach(var p in ps){
+   if(p.MainWindowHandle==IntPtr.Zero)continue;any=true;
+   // 只有 XDPPro 在前台时微软拼音才会给它当前焦点控件一个可写的 IME 上下文。
+   bool sf=SetForegroundWindow(p.MainWindowHandle);System.Threading.Thread.Sleep(180);
+   uint pid;uint tid=GetWindowThreadProcessId(p.MainWindowHandle,out pid);
+   var gi=new GUITHREADINFO();gi.cbSize=Marshal.SizeOf(typeof(GUITHREADINFO));
+   GetGUIThreadInfo(tid,ref gi);
+   IntPtr fg0=GetForegroundWindow();uint fgpid0=0;if(fg0!=IntPtr.Zero)GetWindowThreadProcessId(fg0,out fgpid0);
+   LogFix("pid="+p.Id+" main="+p.MainWindowHandle+" sf="+sf+" fg="+fg0+" fgpid="+fgpid0+" tid="+tid+" active="+gi.hwndActive+" focus="+gi.hwndFocus+" focusCls="+Cls(gi.hwndFocus));
+   if(gi.hwndFocus!=IntPtr.Zero&&ClearFull(gi.hwndFocus)){changed++;detail="焦点控件";}
+   if(changed==0){
+    // 某些自绘/停靠编辑框焦点句柄不在 GUITHREADINFO 里，遍历 XDPPro 的 Edit/RichEdit 控件逐个清全角位。
+    EnumChildWindows(p.MainWindowHandle,(h,l)=>{
+     var sb=new StringBuilder(160);GetClassName(h,sb,160);string c=sb.ToString();
+     if(c.IndexOf("EDIT",StringComparison.OrdinalIgnoreCase)>=0||c.IndexOf("RichEdit",StringComparison.OrdinalIgnoreCase)>=0){if(ClearFull(h)){changed++;detail="编辑控件";}}
+     return true;
+    },IntPtr.Zero);
+   }
+   if(changed==0){
+    // 对没有 IMM 上下文的 XDPPro 编辑窗口，Shift+Space 往往被控件自己吞掉。
+    // 只临时把 XDPPro 线程切到英文键盘 0.5 秒，用一次语言切换把微软拼音的全角状态重置掉，然后自动切回原来的中文输入法。
+    // 如果 XDPPro 当前已经停在英文键盘（之前按钮留下的状态），这次直接切回中文输入法并停在那里。
+    IntPtr target=p.MainWindowHandle; // WM_INPUTLANGCHANGEREQUEST 必须投递给顶层窗口，DataGridView 等子控件不会处理
+    IntPtr original=GetKeyboardLayout(tid);
+    IntPtr hklUS=LoadKeyboardLayoutW("00000409",1);
+    IntPtr hklCN=LoadKeyboardLayoutW("00000804",1);
+    bool wasUS=((original.ToInt64()&0xFFFF)==0x0409);
+    if(wasUS){
+     if(hklCN!=IntPtr.Zero&&PostMessageW(target,0x0050,IntPtr.Zero,hklCN)){
+      System.Threading.Thread.Sleep(350);IntPtr cur=GetKeyboardLayout(tid);
+      LogFix("restore XDPPro from en-US to zh-CN nowHkl=0x"+cur.ToInt64().ToString("X"));
+      if((cur.ToInt64()&0xFFFF)==0x0804){changed++;detail="已切回中文输入法";}
+     }
+    }else if(hklUS!=IntPtr.Zero&&PostMessageW(target,0x0050,IntPtr.Zero,hklUS)){
+     System.Threading.Thread.Sleep(200);IntPtr cur=GetKeyboardLayout(tid);
+     LogFix("temporary en-US hkl="+hklUS+" nowHkl=0x"+cur.ToInt64().ToString("X"));
+     if((cur.ToInt64()&0xFFFF)==0x0409){
+      System.Threading.Thread.Sleep(300); // 英文状态共保持约 0.5 秒
+      IntPtr restore=original!=IntPtr.Zero?original:hklCN;
+      if(restore!=IntPtr.Zero&&PostMessageW(target,0x0050,IntPtr.Zero,restore)){
+       System.Threading.Thread.Sleep(250);IntPtr back=GetKeyboardLayout(tid);
+       LogFix("restored original hkl=0x"+back.ToInt64().ToString("X"));
+       if((back.ToInt64()&0xFFFF)==(restore.ToInt64()&0xFFFF)){changed++;detail="已临时切英文 0.5 秒并切回中文输入法";}
+      }
+     }
+    }
+   }
+  }
+  if(prev!=IntPtr.Zero&&prev!=GetForegroundWindow())SetForegroundWindow(prev);
+  if(!any)return "未找到 XDPPro 主窗口";
+  return changed>0?"已恢复半角输入（"+detail+"）":"未找到可用的输入法上下文，请先在 XDPPro 输入框点一下再按按钮";
+ }
 }
 }
